@@ -13,7 +13,13 @@ the store screenshots are made, and what Apple requires before review. Store cop
   Connect — never "create new app".
 - **Version:** both Info.plists read `1.0.0 (77)` (checked 2026-11-02).
 - **Uploads:** archive → export → `altool` is proven from this Mac; builds have reached
-  TestFlight this way.
+  TestFlight this way. The same build runs on a GitHub-hosted Mac when this one is away:
+  `.github/workflows/testflight.yml`, started with
+  `gh workflow run testflight.yml -R JJGantt/GolfTracker-SwingDetection` or an `ios-*` tag. It
+  takes the build number from the project, so bump and push first. Its secrets are the signing
+  certificates and API key (`IOS_DIST_P12`, `IOS_DEV_P12`, their `_PASSWORD`s, `ASC_KEY_P8`) and
+  `STROKESAVER_ALGORITHMS_DEPLOY_KEY`, the private half of a read-only deploy key on
+  StrokeSaver-Algorithms that fetches the submodule.
 - **Left before submitting:** pick and upload screenshots, read the listing copy through,
   set category and review notes in App Store Connect, install a Release build on a device
   and play a round, and delete the staged screenshot data.
