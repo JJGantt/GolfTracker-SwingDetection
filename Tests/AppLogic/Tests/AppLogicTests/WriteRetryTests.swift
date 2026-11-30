@@ -35,4 +35,10 @@ final class WriteRetryTests: XCTestCase {
             XCTAssertFalse(WriteRetry.isRefused(status: status), "\(status)")
         }
     }
+
+    func testAStuckWriteIsReportedAtTheCapThenEachTimeTheAttemptsDouble() {
+        XCTAssertEqual(WriteRetry.firstAttemptAtCap, 7)
+        let reported = (1...120).filter(WriteRetry.reportsStuck(attempt:))
+        XCTAssertEqual(reported, [7, 14, 28, 56, 112])
+    }
 }

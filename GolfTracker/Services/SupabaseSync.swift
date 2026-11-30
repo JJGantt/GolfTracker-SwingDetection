@@ -13,8 +13,11 @@ import SwiftData
 /// again at once when the network path returns (`NWPathMonitor`), when a
 /// session arrives and when the app comes to the front (`flush`). Nothing
 /// waits on a timer while the queue is empty. Each failed attempt is a
-/// `supabaseSync.write.retrying` row (not a failure: the write is still held);
-/// a write the server refuses is dropped and logged as the error
+/// `supabaseSync.write.retrying` row (not a failure: the write is still held).
+/// A write is never given up on, but one still failing once the backoff
+/// reaches its cap is the error `supabaseSync.write.stuck`, again each time
+/// the attempt count doubles (`WriteRetry.reportsStuck`), until a write lands.
+/// A write the server refuses is dropped and logged as the error
 /// `supabaseSync.write.rejected`.
 ///
 /// Called from every actor and queue. Its mutable state (the write queue, the
@@ -490,6 +493,9 @@ final class SupabaseSync: @unchecked Sendable {
         // For delete/update: column + value
         let filterColumn: String?
         let filterValue: String?
+        /// When the write was first queued (kept through a merge). Missing on
+        /// writes queued by builds before it existed.
+        var queuedAt: Date? = nil
 
         /// The row this write names by id: the payload's `id` for an upsert,
         /// the filter value for an id-filtered update or delete.
@@ -534,9 +540,12 @@ final class SupabaseSync: @unchecked Sendable {
     /// one (and not in flight) merges into it, so a burst of hole taps is one
     /// request: an update folds its fields in, an upsert or delete replaces.
     private func enqueue(_ op: QueuedOperation) {
+        var op = op
+        op.queuedAt = Date()
         queueLock.lock()
         let inFlight = pumping ? 1 : 0
-        if queue.count > inFlight, let last = queue.last, let merged = Self.merged(last, op) {
+        if queue.count > inFlight, let last = queue.last, var merged = Self.merged(last, op) {
+            merged.queuedAt = last.queuedAt
             queue[queue.count - 1] = merged
         } else {
             queue.append(op)
@@ -607,6 +616,15 @@ final class SupabaseSync: @unchecked Sendable {
                     "queued": .integer(result.queued),
                     "error": .string(String(reason.prefix(300)))
                 ]) { a, _ in a })
+                // Still retried, but long enough at the cap that the responder hears of it.
+                if WriteRetry.reportsStuck(attempt: result.failedAttempts) {
+                    ClientEventLogger.log("supabaseSync.write.stuck", level: .error, detail: detail.merging([
+                        "attempts": .integer(result.failedAttempts),
+                        "oldestAgeS": result.oldestAge.map { .integer(Int($0)) } ?? .null,
+                        "queued": .integer(result.queued),
+                        "error": .string(String(reason.prefix(300)))
+                    ]) { a, _ in a })
+                }
             case .rejected(let code, let reason):
                 ClientEventLogger.log("supabaseSync.write.rejected", level: .error, detail: detail.merging([
                     "code": .string(code), "error": .string(String(reason.prefix(300)))
@@ -620,7 +638,7 @@ final class SupabaseSync: @unchecked Sendable {
     /// backoff over or sets the next one. Synchronous, so the lock is never
     /// held across a suspension.
     private func finishHead(_ outcome: SendOutcome)
-        -> (more: Bool, failedAttempts: Int, retryIn: TimeInterval, queued: Int) {
+        -> (more: Bool, failedAttempts: Int, retryIn: TimeInterval, queued: Int, oldestAge: TimeInterval?) {
         queueLock.lock(); defer { queueLock.unlock() }
         pumping = false
         if case .retryLater = outcome {
@@ -628,7 +646,8 @@ final class SupabaseSync: @unchecked Sendable {
             backoff = WriteRetry.nextDelay(after: backoff)
             nextAttempt = Date().addingTimeInterval(backoff)
             scheduleRetry(after: backoff)
-            return (false, failedAttempts, backoff, queue.count)
+            let oldest = queue.first?.queuedAt.map { Date().timeIntervalSince($0) }
+            return (false, failedAttempts, backoff, queue.count, oldest)
         }
         let failed = failedAttempts
         failedAttempts = 0
@@ -638,7 +657,7 @@ final class SupabaseSync: @unchecked Sendable {
         retryTask = nil
         if !queue.isEmpty { queue.removeFirst() }
         saveQueue(queue)
-        return (!queue.isEmpty, failed, 0, queue.count)
+        return (!queue.isEmpty, failed, 0, queue.count, nil)
     }
 
     /// A clock arrival, not a poll: the one moment the backoff ends. Armed only

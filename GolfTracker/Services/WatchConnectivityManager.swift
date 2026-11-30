@@ -121,8 +121,7 @@ final class WatchConnectivityManager: NSObject, ObservableObject, @unchecked Sen
                 return
             }
             if WCSession.default.isReachable {
-                WCSession.default.sendMessage(WatchMessage.holeDetectionData(encoded).dictionary, replyHandler: nil) { error in
-                    dprint("📱 [iPhone] Failed to send hole detection data: \(error.localizedDescription)")
+                sendLive(WatchMessage.holeDetectionData(encoded).dictionary, kind: "holeDetectionData") {
                     self.updateHoleDetectionContext(encoded)
                 }
             } else {
@@ -148,8 +147,7 @@ final class WatchConnectivityManager: NSObject, ObservableObject, @unchecked Sen
         do {
             let encoded = try JSONEncoder().encode(settings)
             if WCSession.default.isReachable {
-                WCSession.default.sendMessage(WatchMessage.holeFilterSettings(encoded).dictionary, replyHandler: nil) { error in
-                    dprint("⌚ [Watch] Failed to send hole filter settings: \(error.localizedDescription)")
+                sendLive(WatchMessage.holeFilterSettings(encoded).dictionary, kind: "holeFilterSettings") {
                     self.updateHoleFilterSettingsContext(encoded)
                 }
             } else {
@@ -210,7 +208,7 @@ final class WatchConnectivityManager: NSObject, ObservableObject, @unchecked Sen
         // The dual path matches the dev-param / debug-logging pattern.
         guard WCSession.default.activationState == .activated,
               WCSession.default.isReachable else { return }
-        WCSession.default.sendMessage(WatchMessage.authSession(data).dictionary, replyHandler: nil, errorHandler: nil)
+        sendLive(WatchMessage.authSession(data).dictionary, kind: "authSession")
     }
 
     /// Watch → iPhone: ask for the current auth session to be re-sent. Used
@@ -221,7 +219,8 @@ final class WatchConnectivityManager: NSObject, ObservableObject, @unchecked Sen
         #if os(watchOS)
         guard WCSession.default.activationState == .activated,
               WCSession.default.isReachable else { return }
-        WCSession.default.sendMessage(WatchMessage.requestAuthSession.dictionary, replyHandler: nil, errorHandler: nil)
+        // The next 401 on the watch asks again (`WatchAuthSession.requestRefreshFromPhone`).
+        sendLive(WatchMessage.requestAuthSession.dictionary, kind: "requestAuthSession")
         #endif
     }
 
@@ -233,7 +232,7 @@ final class WatchConnectivityManager: NSObject, ObservableObject, @unchecked Sen
         mergeIntoApplicationContext(.clientEventLoggerEnabled, enabled)
         guard WCSession.default.activationState == .activated,
               WCSession.default.isReachable else { return }
-        WCSession.default.sendMessage(WatchMessage.clientEventLoggerEnabled(enabled).dictionary, replyHandler: nil, errorHandler: nil)
+        sendLive(WatchMessage.clientEventLoggerEnabled(enabled).dictionary, kind: "clientEventLoggerEnabled")
     }
 
     // MARK: - Dev parameter sync (iPhone → Watch)
@@ -260,7 +259,7 @@ final class WatchConnectivityManager: NSObject, ObservableObject, @unchecked Sen
         mergeIntoApplicationContext(.devParams, contextPayload)
         guard WCSession.default.activationState == .activated,
               WCSession.default.isReachable else { return }
-        WCSession.default.sendMessage(WatchMessage.devParam(payload).dictionary, replyHandler: nil) { _ in }
+        sendLive(WatchMessage.devParam(payload).dictionary, kind: "devParam")
     }
 
     // MARK: - Hole detection request (Watch → iPhone)
@@ -303,7 +302,7 @@ final class WatchConnectivityManager: NSObject, ObservableObject, @unchecked Sen
         let update = HoleDetectionStatusUpdate(courseId: courseId, state: state, at: Date().timeIntervalSince1970)
         mergeIntoApplicationContext(.holeDetectionStatus, update.dictionary)
         if WCSession.default.isReachable {
-            WCSession.default.sendMessage(WatchMessage.holeDetectionStatus(update).dictionary, replyHandler: nil) { _ in }
+            sendLive(WatchMessage.holeDetectionStatus(update).dictionary, kind: "holeDetectionStatus")
         }
     }
 
@@ -341,7 +340,7 @@ final class WatchConnectivityManager: NSObject, ObservableObject, @unchecked Sen
         guard session.activationState == .activated, session.isPaired, session.isWatchAppInstalled else { return }
         let payload = WatchMessage.roundRow(RoundRowRelay(table: table, kind: kind, record: recordJSON)).dictionary
         if session.isReachable {
-            session.sendMessage(payload, replyHandler: nil) { _ in session.transferUserInfo(payload) }
+            sendLive(payload, kind: "roundRow") { session.transferUserInfo(payload) }
         } else {
             session.transferUserInfo(payload)
         }
@@ -365,7 +364,22 @@ final class WatchConnectivityManager: NSObject, ObservableObject, @unchecked Sen
         mergeIntoApplicationContext(.testModeState, state.dictionary)
         guard WCSession.default.activationState == .activated else { return }
         if WCSession.default.isReachable {
-            WCSession.default.sendMessage(WatchMessage.testModeState(state).dictionary, replyHandler: nil) { _ in }
+            sendLive(WatchMessage.testModeState(state).dictionary, kind: "testModeState")
+        }
+    }
+
+    /// A live message whose failure something else already covers: the
+    /// application context written alongside it, or the `fallback` run here
+    /// (the context or `transferUserInfo`). So the failure is a row, but not
+    /// a failure row (`wc.liveSend.fellBack`); what the fallback cannot
+    /// deliver is reported by the fallback itself (`wc.context.update.failed`,
+    /// `wc.userInfoTransfer.failed`).
+    private func sendLive(_ message: [String: Any], kind: String, fallback: (() -> Void)? = nil) {
+        WCSession.default.sendMessage(message, replyHandler: nil) { error in
+            ClientEventLogger.log("wc.liveSend.fellBack", detail: [
+                "kind": .string(kind), "error": ClientEventLogger.describe(error)
+            ])
+            fallback?()
         }
     }
 }
@@ -623,8 +637,12 @@ extension WatchConnectivityManager: WCSessionDelegate {
     func session(_ session: WCSession, didReceive file: WCSessionFile) {
         #if os(watchOS)
         if let type = file.metadata?["type"] as? String, type == "holeDetectionData" {
-            guard let fileData = try? Data(contentsOf: file.fileURL),
-                  let detectionData = try? JSONDecoder().decode(CourseHoleDetectionData.self, from: fileData) else {
+            let detectionData: CourseHoleDetectionData
+            do {
+                detectionData = try JSONDecoder().decode(CourseHoleDetectionData.self, from: Data(contentsOf: file.fileURL))
+            } catch {
+                // Nothing resends it: the watch goes without the blobs until the phone sends them again.
+                ClientEventLogger.log("wc.holeDetectionFile.read.failed", detail: ["error": ClientEventLogger.describe(error)])
                 return
             }
             DispatchQueue.main.async {
@@ -635,6 +653,26 @@ extension WatchConnectivityManager: WCSessionDelegate {
         // directly from watch to Supabase. Any inbound legacy file from
         // an older watch build is silently dropped.
         #endif
+    }
+
+    // MARK: Outgoing Transfers
+
+    /// Nothing retries a transfer the system gave up on, so each is an error.
+    func session(_ session: WCSession, didFinish fileTransfer: WCSessionFileTransfer, error: Error?) {
+        try? FileManager.default.removeItem(at: fileTransfer.file.fileURL)
+        guard let error else { return }
+        ClientEventLogger.log("wc.fileTransfer.failed", detail: [
+            "type": .string(fileTransfer.file.metadata?["type"] as? String ?? ""),
+            "error": ClientEventLogger.describe(error)
+        ])
+    }
+
+    func session(_ session: WCSession, didFinish userInfoTransfer: WCSessionUserInfoTransfer, error: Error?) {
+        guard let error else { return }
+        ClientEventLogger.log("wc.userInfoTransfer.failed", detail: [
+            "keys": .string(userInfoTransfer.userInfo.keys.sorted().joined(separator: ",")),
+            "error": ClientEventLogger.describe(error)
+        ])
     }
 
     // MARK: Session Management

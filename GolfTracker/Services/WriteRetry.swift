@@ -18,6 +18,22 @@ enum WriteRetry {
         min(max(previous * 2, firstDelay), maxDelay)
     }
 
+    /// The attempt whose failure first brings the wait to `maxDelay` (the 7th).
+    static let firstAttemptAtCap: Int = {
+        var delay: TimeInterval = 0, attempt = 0
+        repeat { delay = nextDelay(after: delay); attempt += 1 } while delay < maxDelay
+        return attempt
+    }()
+
+    /// Whether the failure of attempt number `attempt` (1-based, counted since
+    /// the last write that landed) reports the queue as stuck: the attempt
+    /// that reaches the cap, then each time the count doubles after it.
+    static func reportsStuck(attempt: Int) -> Bool {
+        guard attempt >= firstAttemptAtCap, attempt % firstAttemptAtCap == 0 else { return false }
+        let ratio = attempt / firstAttemptAtCap
+        return ratio & (ratio - 1) == 0
+    }
+
     /// PostgREST error codes that resending can't fix: a malformed request
     /// (PGRST1xx/2xx) or the database refusing the data (SQLSTATE class 22
     /// data exception, 23 constraint violation, 42 undefined column/table or

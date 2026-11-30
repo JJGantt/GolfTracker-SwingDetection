@@ -34,9 +34,16 @@ name that does not end in a failure word, at the default level. A `SupabaseSync`
 land is `supabaseSync.write.retrying` on every attempt (table, kind, attempt, `retryInS`, error) and
 `supabaseSync.write.recovered` once it lands. What the retry cannot fix is the error: a write the
 server refuses (`supabaseSync.write.rejected`, by the same `WriteRetry` rule as the outbox below).
-`SupabaseSync` writes are never given up on, so a write stuck behind a server that keeps failing shows
-only as `retrying` rows. (A WatchConnectivity send that falls back to the application context stays a
-`dprint`.)
+`SupabaseSync` writes are never given up on; a queue still failing once the backoff reaches its
+5-minute cap is the error `supabaseSync.write.stuck` (attempts, `oldestAgeS`, last error), on the 7th
+failed attempt and each time the count doubles after it, until a write lands.
+
+WatchConnectivity works the same way. A live `sendMessage` that fails is `wc.liveSend.fellBack`
+(`kind`, error), not a failure, because the application context written beside it or the fallback it
+runs (`transferUserInfo` for relayed round rows) carries it. What nothing resends is an error:
+`wc.fileTransfer.failed` and `wc.userInfoTransfer.failed` (from the `didFinish` delegate callbacks),
+`wc.context.update.failed`, and `wc.holeDetectionFile.read.failed` for a received file the watch
+cannot read.
 
 `sdk.error` rows are the Supabase SDK's own error log (`ForwardingSupabaseLogger`), which includes every
 failed HTTP request. The logger's own requests to `client_events` are left out of it: the outbox keeps
