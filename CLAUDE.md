@@ -95,6 +95,7 @@ The suite is small on purpose (`~/CLAUDE.md`, "Tests: few"). Run before pushing:
 | holes access | `supabase/tests/holes_rls.sh` | what each kind of user may do with `holes` (migrations 00053, 00055) |
 | detector config access | `supabase/tests/detector_config_rls.sh` | that a signed-in user gets the resolved thresholds through `detector_config_for_me`, their own row winning, and cannot read or write the table (migration 00058) |
 | courses access | `supabase/tests/courses_rls.sh` | what each kind of user may do with `courses`, and what `register-osm-course` registers (migrations 00055, 00056) |
+| Failure reporting | `supabase/tests/client_events_report.sh` | which `client_events` rows reach the ops responder, coalesced, delivery-checked and resent (migration 00060, `docs/FAILURE_REPORTING.md`), with dry rows that open no incident; needs the linked CLI too |
 | Delete My Data | `supabase/tests/delete_my_data.sh` | that `delete-my-data` leaves no row or motion file of the user's, and touches no one else's |
 | OSM parsing | `deno test supabase/functions/register-osm-course/osm_test.ts` | what the server makes of OSM API responses |
 

@@ -234,6 +234,7 @@ The full list is `supabase/migrations/` — this table covers the swing pipeline
 the majority of migrations concern rounds, courses and the elevation field.
 
 To recreate the database from scratch: `supabase db push` applies all migrations in order.
+Failure forwarding (00060) also needs the vault secret `ops_token`, which is never in git: `health/responder/bin/setup-fly.sh` writes it (`docs/FAILURE_REPORTING.md`).
 
 ---
 
