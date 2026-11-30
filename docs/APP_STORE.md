@@ -11,7 +11,7 @@ the store screenshots are made, and what Apple requires before review. Store cop
 - **App record:** `GolfTrackerJP`, bundle `com.Jared.GolfTracker` (watch companion
   `com.Jared.GolfTracker.watchkitapp`), team `XMH4AVFC78`. It already exists on App Store
   Connect — never "create new app".
-- **Version:** both Info.plists read `1.0.0 (78)` (checked 2026-11-29).
+- **Version:** both Info.plists read `1.0.0 (79)` (checked 2026-11-29).
 - **Uploads:** archive → export → `altool` is proven from this Mac; builds have reached
   TestFlight this way. The same build runs on a GitHub-hosted Mac when this one is away:
   `.github/workflows/testflight.yml`, started with
