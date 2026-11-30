@@ -551,7 +551,7 @@ final class SupabaseSync: @unchecked Sendable {
             guard let self else { return }
             let outcome = await self.send(head)
             if outcome == .rejected {
-                ClientEventLogger.log("supabaseSync.write.rejected", detail: [
+                ClientEventLogger.log("supabaseSync.write.rejected", level: .error, detail: [
                     "table": .string(head.table), "kind": .string(head.kind.rawValue)
                 ])
             }
@@ -606,7 +606,7 @@ final class SupabaseSync: @unchecked Sendable {
     /// the database refusing the data (SQLSTATE class 22 data exception, 23
     /// constraint violation, 42 undefined column/table or privilege). Auth
     /// errors (PGRST3xx) and anything without a code are retried.
-    private static func isPermanent(_ code: String?) -> Bool {
+    static func isPermanent(_ code: String?) -> Bool {
         guard let code else { return false }
         if code.hasPrefix("PGRST") { return code.hasPrefix("PGRST1") || code.hasPrefix("PGRST2") }
         return ["22", "23", "42"].contains(String(code.prefix(2)))

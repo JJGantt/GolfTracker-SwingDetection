@@ -236,6 +236,7 @@ class DataStore: ObservableObject {
             playerStats = try JSONDecoder().decode(PlayerStats.self, from: data)
         } catch {
             dprint("⚠️ Failed to load player stats: \(error.localizedDescription)")
+            ClientEventLogger.log("playerStats.load.failed", detail: ["error": ClientEventLogger.describe(error)])
         }
     }
 
@@ -245,6 +246,7 @@ class DataStore: ObservableObject {
             try data.write(to: playerStatsFileURL)
         } catch {
             dprint("⚠️ Failed to save player stats: \(error.localizedDescription)")
+            ClientEventLogger.log("playerStats.save.failed", detail: ["error": ClientEventLogger.describe(error)])
         }
     }
 

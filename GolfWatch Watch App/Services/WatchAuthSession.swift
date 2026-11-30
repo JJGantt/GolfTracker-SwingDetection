@@ -89,6 +89,7 @@ final class WatchAuthSession: ObservableObject, @unchecked Sendable {
                     )
                 } catch {
                     dprint("⌚ [WatchAuthSession] setSession failed: \(error)")
+                    ClientEventLogger.log("watchAuth.setSession.failed", detail: ["error": ClientEventLogger.describe(error)])
                 }
             } else {
                 try? await self.supabase.auth.signOut()

@@ -582,6 +582,10 @@ extension SwingDetectionManager: WKExtendedRuntimeSessionDelegate {
                                 didInvalidateWith reason: WKExtendedRuntimeSessionInvalidationReason,
                                 error: Error?) {
         dprint("⌚ [SwingDetection] Extended runtime session invalidated: \(reason), error: \(String(describing: error))")
+        ClientEventLogger.log("extendedRuntime.invalidated", level: error == nil ? .lifecycle : .error, detail: [
+            "reason": .integer(reason.rawValue),
+            "error": error.map { ClientEventLogger.describe($0) } ?? .null
+        ])
         extendedSession = nil
     }
 }

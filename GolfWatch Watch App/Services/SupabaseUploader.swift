@@ -856,7 +856,7 @@ final class SupabaseUploader: Sendable {
             csv += "\(f(dp.sensorTime)),\(f(dp.userAccelX)),\(f(dp.userAccelY)),\(f(dp.userAccelZ)),\(f(dp.userAccelMag)),\(f(dp.rotationX)),\(f(dp.rotationY)),\(f(dp.rotationZ)),\(f(dp.rotationMag)),\(f(dp.gravityX)),\(f(dp.gravityY)),\(f(dp.gravityZ)),\(f(dp.pitch)),\(f(dp.roll)),\(f(dp.yaw)),\(dp.magAccuracy)\n"
         }
         guard let csvData = csv.data(using: .utf8) else {
-            ClientEventLogger.log("swing.upload.bail.noMotion", detail: [
+            ClientEventLogger.log("swing.upload.motion.encodeFailed", detail: [
                 "eventId": .string(event.id.uuidString),
                 "label": .string(event.label),
                 "confidence": .string(event.confidence),

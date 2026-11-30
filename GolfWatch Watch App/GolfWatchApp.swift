@@ -112,6 +112,7 @@ struct GolfTrackerWatchApp: App {
         .modelContainer(modelContainer)
         .onChange(of: scenePhase) { _, newPhase in
             if newPhase == .active {
+                ClientEventLogger.flush()
                 swingDetector.checkAndRequestMotionAuthorization()
                 // Finish any elevation fold-in that got cut off by an app
                 // suspension at round end.

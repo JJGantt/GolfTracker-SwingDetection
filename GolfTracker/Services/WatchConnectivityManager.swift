@@ -130,6 +130,7 @@ final class WatchConnectivityManager: NSObject, ObservableObject, @unchecked Sen
             }
         } catch {
             dprint("📱 [iPhone] Failed to encode hole detection data: \(error)")
+            ClientEventLogger.log("wc.holeDetection.encode.failed", detail: ["error": ClientEventLogger.describe(error)])
         }
     }
 
@@ -156,6 +157,7 @@ final class WatchConnectivityManager: NSObject, ObservableObject, @unchecked Sen
             }
         } catch {
             dprint("⌚ [Watch] Failed to encode hole filter settings: \(error)")
+            ClientEventLogger.log("wc.holeFilterSettings.encode.failed", detail: ["error": ClientEventLogger.describe(error)])
         }
     }
 
@@ -181,6 +183,7 @@ final class WatchConnectivityManager: NSObject, ObservableObject, @unchecked Sen
             pendingContextEntries = [:]
         } catch {
             dprint("📱 Failed to update application context: \(error)")
+            ClientEventLogger.log("wc.context.update.failed", detail: ["error": ClientEventLogger.describe(error)])
         }
     }
 
@@ -644,6 +647,7 @@ extension WatchConnectivityManager: WCSessionDelegate {
         }
         if let error = error {
             dprint("❌ WCSession activation failed: \(error.localizedDescription)")
+            ClientEventLogger.log("wc.activation.failed", detail: ["error": ClientEventLogger.describe(error)])
         } else {
             DispatchQueue.main.async { self.onSessionActivated?() }
             #if os(watchOS)

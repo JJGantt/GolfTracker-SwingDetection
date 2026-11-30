@@ -91,6 +91,9 @@ final class WorkoutManager: NSObject, ObservableObject {
         healthStore.requestAuthorization(toShare: typesToShare, read: typesToRead) { success, error in
             let errMsg = error?.localizedDescription ?? "none"
             dprint("⌚ [WorkoutManager] requestAuthorization completed: success=\(success) error=\(errMsg)")
+            if !success {
+                ClientEventLogger.log("workout.authorization.failed", detail: ["error": .string(errMsg)])
+            }
             // HealthKit calls back on a background queue, and every caller's
             // next step is `startWorkout()`, which publishes `isWorkoutActive`.
             // Run from there, that SwiftUI update happened off the main thread
@@ -157,7 +160,10 @@ final class WorkoutManager: NSObject, ObservableObject {
                         let manager = WorkoutManager.shared
                         guard manager.session === newSession else { return }
                         manager.isCollecting = ok
-                        if !ok { manager.lastFailure = "beginCollection: \(message)" }
+                        if !ok {
+                            manager.lastFailure = "beginCollection: \(message)"
+                            ClientEventLogger.log("workout.beginCollection.failed", detail: ["error": .string(message)])
+                        }
                         manager.refreshKeepAlive()
                     }
                 }
@@ -172,6 +178,7 @@ final class WorkoutManager: NSObject, ObservableObject {
             }
         } catch {
             dprint("⌚ [WorkoutManager] Failed to start workout: \(error.localizedDescription)")
+            ClientEventLogger.log("workout.start.failed", detail: ["error": ClientEventLogger.describe(error)])
             lastFailure = "session init: \(error.localizedDescription)"
             refreshKeepAlive()
         }
@@ -251,6 +258,7 @@ extension WorkoutManager: HKWorkoutSessionDelegate {
     nonisolated func workoutSession(_ workoutSession: HKWorkoutSession,
                        didFailWithError error: Error) {
         dprint("⌚ [WorkoutManager] HKWorkoutSession FAILED: \(error.localizedDescription)")
+        ClientEventLogger.log("workout.session.failed", detail: ["error": ClientEventLogger.describe(error)])
         let failed = ObjectIdentifier(workoutSession)
         let message = error.localizedDescription
         Task { @MainActor in

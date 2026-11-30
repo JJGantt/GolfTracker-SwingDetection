@@ -276,6 +276,7 @@ final class TestModeService: ObservableObject {
                 .execute()
         } catch {
             dprint("🧪 [TestModeService] setEnabled failed: \(error.localizedDescription)")
+            ClientEventLogger.log("testmode.setEnabled.failed", detail: ["error": ClientEventLogger.describe(error)])
         }
     }
 
@@ -307,6 +308,7 @@ final class TestModeService: ObservableObject {
                 .execute()
         } catch {
             dprint("🧪 [TestModeService] setSimulatedCoord failed: \(error.localizedDescription)")
+            ClientEventLogger.log("testmode.setSimulatedCoord.failed", detail: ["error": ClientEventLogger.describe(error)])
         }
     }
 

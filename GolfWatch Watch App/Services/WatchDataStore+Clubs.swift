@@ -67,6 +67,7 @@ extension WatchDataStore {
                 }
             } catch {
                 dprint("⌚ [WatchDataStore] hydrate failed: \(error.localizedDescription)")
+                ClientEventLogger.log("clubs.hydrate.failed", detail: ["error": ClientEventLogger.describe(error)])
             }
         }
     }

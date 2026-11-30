@@ -146,6 +146,7 @@ extension WatchDataStore {
                 }
             } catch {
                 dprint("⌚ [WatchDataStore] tee fetch failed: \(error.localizedDescription) — starting without tee")
+                ClientEventLogger.log("round.start.teeFetch.failed", detail: ["error": ClientEventLogger.describe(error)])
                 await MainActor.run {
                     self?.startRound(from: resolution, selectedTeeId: nil)
                 }
@@ -368,6 +369,7 @@ extension WatchDataStore {
                     }
                 } catch {
                     dprint("⌚ [WatchDataStore] cached tee holes fetch failed: \(error)")
+                    ClientEventLogger.log("teeHoles.fetch.failed", detail: ["error": ClientEventLogger.describe(error)])
                 }
             }
         }

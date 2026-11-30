@@ -52,6 +52,9 @@ final class SupabaseManager: Sendable {
 struct ForwardingSupabaseLogger: SupabaseLogger {
     func log(message: SupabaseLogMessage) {
         guard message.level == .warning || message.level == .error else { return }
+        // The logger's own requests: ClientEventOutbox keeps what failed and
+        // reports a refusal itself, so this would only add a row per retry.
+        guard !message.message.contains("/rest/v1/client_events") else { return }
         ClientEventLogger.log("sdk.\(message.level)", detail: [
             "system": .string(message.system),
             "message": .string(message.message),

@@ -49,7 +49,7 @@ extension WatchDataStore {
                 guard let self = self,
                       self.holeDetectionDataByCourse[courseId] == nil else { return }
                 self.blobRequestStatusByCourse[courseId] = .unreachable
-                ClientEventLogger.log("blob.request.undeliverable", detail: [
+                ClientEventLogger.log("blob.request.undeliverable", level: .error, detail: [
                     "courseId": .string(courseId.uuidString)
                 ])
             }

@@ -79,7 +79,7 @@ extension SwingDetectionManager {
                 // Detecting here would judge strokes against the literals the
                 // stored properties happen to be declared with, which is not a
                 // configuration anyone chose. Say so loudly instead.
-                ClientEventLogger.log("detectorConfig.unavailable.detectionDisabled")
+                ClientEventLogger.log("detectorConfig.unavailable.detectionDisabled", level: .error)
                 dprint("⌚ [SwingDetection] No detector config — detection disabled")
             }
         }

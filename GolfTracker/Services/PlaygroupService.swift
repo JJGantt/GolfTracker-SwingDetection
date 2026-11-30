@@ -211,6 +211,7 @@ final class PlaygroupService: Sendable {
                 .execute()
         } catch {
             dprint("📡 [PlaygroupService] attachMyRound failed: \(error.localizedDescription)")
+            ClientEventLogger.log("playgroup.attachRound.failed", detail: ["error": ClientEventLogger.describe(error)])
         }
     }
 

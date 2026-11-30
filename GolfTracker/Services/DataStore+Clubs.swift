@@ -224,6 +224,7 @@ extension DataStore {
             }
         } catch {
             dprint("📱 [DataStore] club reconcile failed: \(error.localizedDescription)")
+            ClientEventLogger.log("clubs.reconcile.failed", detail: ["error": ClientEventLogger.describe(error)])
         }
     }
 

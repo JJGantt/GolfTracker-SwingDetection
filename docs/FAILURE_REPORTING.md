@@ -1,0 +1,98 @@
+# Failure reporting
+
+Every failure the apps record reaches the ops responder, the incident system that runs beside
+StrokeSaver (`JJGantt/health`, `responder/README.md`). An incident there starts an agent that
+investigates. Nothing in this repo holds the responder's credential; it lives in this project's vault.
+
+```
+app ── ClientEventLogger ──> ClientEventOutbox ──upsert──> client_events
+                                                             │ AFTER INSERT trigger (failure rows only)
+                                                             ▼
+                                    ops.send_coalesced ──pg_net──> ops-responder /error
+                                             │                          ▲
+                                       ops.forwards ── ops.settle ──────┘ resend what did not arrive
+```
+
+## In the app: write the failure as a row
+
+A failure is reported by writing it to `client_events`, never by `dprint` alone (`dprint` prints only
+in debug builds). A row is a failure when either:
+
+- it is logged with `level: .error` (`ClientEventLogger.log("x", level: .error, detail: …)`), stored
+  as `client_events.level = 'error'`, or
+- its event name ends in `failed`, `error`, `crashed` or `broken` (case-insensitive:
+  `swing.upload.raw.failed`, `blob.serverCache.fetchError`, `app.crashed`, `sdk.error`).
+
+So a new `*.failed` row is reported with nothing else to change. Use `.error` for a failure whose name
+says something else (`detectorConfig.rejected`, `stroke.record.noClub`). Put what went wrong in
+`detail.error` (`ClientEventLogger.describe(error)`): the report's message is the device, the event and
+`detail.error` (else `detail.message`, else `detail.reason`), cut at `UserInfo=` so one NSURLError is one
+incident rather than one per request.
+
+A failure that a retry or a fallback already handles (a WatchConnectivity send that falls back to the
+application context, a `SupabaseSync` write queued to retry) stays a `dprint`.
+
+`sdk.error` rows are the Supabase SDK's own error log (`ForwardingSupabaseLogger`), which includes every
+failed HTTP request. The logger's own requests to `client_events` are left out of it: the outbox keeps
+those rows and reports a refusal itself.
+
+## The outbox: nothing lost to a dead network
+
+`ClientEventOutbox` (`GolfTracker/Services/ClientEventLogger.swift`) holds every row until Supabase has
+accepted it:
+
+- one batch (up to 500 rows) in flight; rows leave only once the upsert returns;
+- each row has a client-made `id` and is sent with ignore-duplicates, so a batch resent after a lost
+  answer is neither stored nor reported twice;
+- a failed send backs off (5 s doubling to 5 min) and is tried again at that moment, when
+  `NWPathMonitor` sees the network return, and when the app comes to the front
+  (`ClientEventLogger.flush()` from each app's `scenePhase`);
+- while anything waits, the outbox is saved to Application Support (`client_events_outbox.json`) and
+  read back at launch;
+- without a signed-in user nothing is sent; rows are stamped with the user when they go. A watch
+  that never gets a session (its `watchAuth.setSession.failed`) holds its rows until it does;
+- capped at 2,000 rows, oldest dropped, the count sent as `clientEvents.outbox.dropped`.
+
+Its own failures are error rows: a batch the server refuses outright (`SupabaseSync.isPermanent`, a
+schema or policy error) is dropped and replaced by `clientEvents.write.rejected`; an outbox that cannot
+be saved logs `clientEvents.outbox.saveFailed`.
+
+## In the database: migration 00060
+
+- **The trigger.** `client_events_report`, AFTER INSERT, fires only for failure rows (the rule above,
+  written inline in its `WHEN`) and runs `ops.client_event_trigger` (security definer). The report is
+  `{machine: 'client', service: 'strokesaver:<device>', message, at: occurred_at, context}`, the context
+  carrying the event, build, detail (clipped), user id and row id.
+- **Coalescing** (`ops.recent`). The same report (by fingerprint: kind, service, message with digits
+  removed) within 30 s is held and counted; the run goes out as one report with `count` and
+  `(xN more in Ms)` when it next comes round or from `ops.settle`. A round with no signal drains
+  thousands of identical network errors at once.
+- **Delivery is checked** (`ops.forwards`, `ops.settle`). Every request is kept with its pg_net id.
+  `ops.settle` (after every failure row, and every 5 minutes from the heartbeat below) reads the answer
+  from `net._http_response`: 2xx marks it delivered; a failure, or no answer within an hour, sends it
+  again (up to 20 times) and reports that resend as `supabase/strokesaver-postgres` "failure report did
+  not reach the responder", coalesced like any other report. Delivered rows are pruned after 7 days.
+- **The heartbeat.** pg_cron `ops-heartbeat` beats `supabase/strokesaver-postgres` every 5 minutes
+  (`every_s` 300, `info.pending_forwards`), sent from inside Postgres, so a dead database, a dropped
+  pg_net or a wrong token shows as silence at the responder. `cron-history-trim` keeps
+  `cron.job_run_details` to two days.
+- **The token** is the vault secret `ops_token`, the same one the status hub uses to report. It is
+  written from Jared's machines by `health/responder/bin/setup-fly.sh`, which also rotates it.
+  `ops.auth_headers()` reads it.
+- **Kept off the API.** The `ops` schema is not exposed and grants nothing to `anon` or
+  `authenticated`; `client_events.level` accepts only `null` or `'error'`.
+
+## Testing without opening an incident
+
+A failure row whose `detail` has `ops_dry` goes through the same trigger, coalescing and delivery
+checks, but is sent as an authenticated `GET /tally` (read-only) instead of `POST /error`: it proves
+pg_net, the vault token and the network path, and opens nothing. A resend of a dry report is reported
+dry too. `supabase/tests/client_events_report.sh` exercises all of it with a throwaway user. Never
+insert a failure row without `ops_dry` to test: it opens a real incident.
+
+## Reading a report
+
+An incident names `client_events` in its context. Read the rows around it with the service-role key
+(`supabase projects api-keys --project-ref oumnicnvayqrbfbljgyl`) or `supabase db query --linked` from
+this repo: `select * from client_events where user_id = '<user_id>' and occurred_at between … order by
+occurred_at`. `ops.forwards` shows what was sent and what the responder answered.

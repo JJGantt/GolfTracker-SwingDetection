@@ -406,6 +406,7 @@ class WatchDataStore: ObservableObject {
                 await MainActor.run { self?.myPlayerColor = color }
             } catch {
                 dprint("⌚ [WatchDataStore] refreshMyPlayerColor failed: \(error.localizedDescription)")
+                ClientEventLogger.log("playgroup.playerColor.failed", detail: ["error": ClientEventLogger.describe(error)])
             }
         }
     }

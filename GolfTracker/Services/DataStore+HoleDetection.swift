@@ -235,6 +235,7 @@ extension DataStore {
             holeDetectionDataByCourse = Dictionary(uniqueKeysWithValues: detections.map { ($0.courseId, $0) })
         } catch {
             dprint("📱 [DataStore] Failed to load hole detection data: \(error.localizedDescription)")
+            ClientEventLogger.log("holeDetection.load.failed", detail: ["error": ClientEventLogger.describe(error)])
         }
     }
 
@@ -245,6 +246,7 @@ extension DataStore {
             try data.write(to: holeDetectionFileURL)
         } catch {
             dprint("📱 [DataStore] Failed to save hole detection data: \(error.localizedDescription)")
+            ClientEventLogger.log("holeDetection.save.failed", detail: ["error": ClientEventLogger.describe(error)])
         }
     }
 

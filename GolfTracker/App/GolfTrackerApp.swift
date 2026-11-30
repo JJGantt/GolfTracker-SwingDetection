@@ -66,6 +66,7 @@ struct GolfTrackerApp: App {
                         // Run blob analyses the watch asked for while this
                         // app was in the background.
                         store.drainWatchHoleDetectionQueue()
+                        ClientEventLogger.flush()
                     }
                 }
         }

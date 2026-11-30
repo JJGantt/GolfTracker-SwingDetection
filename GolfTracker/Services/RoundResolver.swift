@@ -545,6 +545,7 @@ final class RoundResolver {
                     return rows.first?.osm_polygons
                 } catch {
                     dprint("[RoundResolver] re-fetch shared course failed: \(error)")
+                    ClientEventLogger.log("resolver.sharedCourse.refetch.failed", detail: ["error": ClientEventLogger.describe(error)])
                     return nil
                 }
             }()
@@ -1078,6 +1079,7 @@ final class RoundResolver {
             completion(ranked)
         } catch {
             dprint("[RoundResolver] GolfCourseAPI search failed: \(error)")
+            ClientEventLogger.log("gcapi.search.failed", detail: ["error": ClientEventLogger.describe(error)])
             completion([])
         }
     }

@@ -98,7 +98,7 @@ final class DetectorConfig: ObservableObject {
             source = newSource
             return true
         case let .rejected(missing, invalid):
-            ClientEventLogger.log("detectorConfig.rejected", detail: [
+            ClientEventLogger.log("detectorConfig.rejected", level: .error, detail: [
                 "source": .string(newSource),
                 "missing": .string(missing.joined(separator: ",")),
                 "invalid": .string(invalid.joined(separator: ",")),

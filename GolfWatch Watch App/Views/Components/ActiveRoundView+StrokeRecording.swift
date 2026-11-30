@@ -146,6 +146,7 @@ extension ActiveRoundView {
         // and always came out at zero. Nil means unknown; never fabricate.
         guard let club = selectedClub else {
             dprint("⌚ [RecordStroke] ERROR: No club selected")
+            ClientEventLogger.log("stroke.record.noClub", level: .error)
             return
         }
         let newStrokeId = store.addStroke(clubId: club.id, trajectoryHeading: nil)
@@ -221,6 +222,7 @@ extension ActiveRoundView {
 
         guard let club = selectedClub else {
             dprint("⌚ [RecordStrokeFromMotion] ERROR: No club selected")
+            ClientEventLogger.log("stroke.recordFromMotion.noClub", level: .error)
             return
         }
 
