@@ -67,6 +67,7 @@ struct GolfTrackerApp: App {
                         // app was in the background.
                         store.drainWatchHoleDetectionQueue()
                         ClientEventLogger.flush()
+                        SupabaseSync.shared.flush()
                     }
                 }
         }

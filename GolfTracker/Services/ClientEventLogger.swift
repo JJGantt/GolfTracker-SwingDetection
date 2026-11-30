@@ -143,8 +143,8 @@ enum ClientEventLogger {
 /// ignore-duplicates, so a batch resent after its answer was lost is not
 /// stored, or reported, twice.
 ///
-/// - **Retried**: a failed send backs off (5 s doubling to 5 min) and tries
-///   again at that time, when the network comes back (`NWPathMonitor`), and
+/// - **Retried**: a failed send backs off (`WriteRetry`: 5 s doubling to
+///   5 min) and tries again at that time, when the network comes back (`NWPathMonitor`), and
 ///   when the app comes to the front.
 /// - **Kept across launches**: while anything is waiting the outbox is
 ///   written to disk (a few seconds after it changes), and read back at launch.
@@ -152,7 +152,7 @@ enum ClientEventLogger {
 ///   (the table takes only the user's own rows), and rows are stamped with the
 ///   user when they go.
 /// - **Its own failures are rows too.** A batch the server refuses outright
-///   (`SupabaseSync.isPermanent`) is dropped and `clientEvents.write.rejected`
+///   (`WriteRetry.isPermanent`, or a 4xx `WriteRetry.isRefused`) is dropped and `clientEvents.write.rejected`
 ///   is logged in its place; rows dropped because the outbox was full are
 ///   counted into `clientEvents.outbox.dropped`; an outbox that cannot be saved
 ///   logs `clientEvents.outbox.saveFailed`. All are errors, so they reach the
@@ -266,25 +266,31 @@ actor ClientEventOutbox {
             settled(batch)
             backoff = 0
             nextAttempt = .distantPast
-        } catch let error as PostgrestError where SupabaseSync.isPermanent(error.code) {
-            settled(batch)
-            // Never for a batch of nothing but these: that would refuse itself forever.
-            if batch.contains(where: { $0.event != "clientEvents.write.rejected" }) {
-                rows.append(Self.row("clientEvents.write.rejected", detail: .object([
-                    "rows": .integer(batch.count),
-                    "code": .string(error.code ?? ""),
-                    "error": .string(String(error.message.prefix(300))),
-                    "events": .string(Set(batch.map(\.event)).sorted().prefix(10).joined(separator: ","))
-                ]), level: "error"))
-            }
+        } catch let error as PostgrestError where WriteRetry.isPermanent(error.code) {
+            rejected(batch, code: error.code ?? "", error: error.message)
+        } catch let error as HTTPError where WriteRetry.isRefused(status: error.response.statusCode) {
+            rejected(batch, code: "HTTP \(error.response.statusCode)",
+                     error: String(decoding: error.data.prefix(300), as: UTF8.self))
         } catch {
-            backoff = min(max(backoff * 2, 5), 300)
+            backoff = WriteRetry.nextDelay(after: backoff)
             nextAttempt = Date().addingTimeInterval(backoff)
             scheduleRetry(after: backoff)
         }
         sending = false
         saveSoon()
         send()
+    }
+
+    private func rejected(_ batch: [Row], code: String, error: String) {
+        settled(batch)
+        // Never for a batch of nothing but these: that would refuse itself forever.
+        guard batch.contains(where: { $0.event != "clientEvents.write.rejected" }) else { return }
+        rows.append(Self.row("clientEvents.write.rejected", detail: .object([
+            "rows": .integer(batch.count),
+            "code": .string(code),
+            "error": .string(String(error.prefix(300))),
+            "events": .string(Set(batch.map(\.event)).sorted().prefix(10).joined(separator: ","))
+        ]), level: "error"))
     }
 
     private func settled(_ batch: [Row]) {

@@ -55,11 +55,16 @@ struct ForwardingSupabaseLogger: SupabaseLogger {
         // The logger's own requests: ClientEventOutbox keeps what failed and
         // reports a refusal itself, so this would only add a row per retry.
         guard !message.message.contains("/rest/v1/client_events") else { return }
-        ClientEventLogger.log("sdk.\(message.level)", detail: [
-            "system": .string(message.system),
-            "message": .string(message.message),
-            "fn": .string("\(message.function):\(message.line)")
-        ])
+        // A queued write's transport failure: SupabaseSync holds the write,
+        // retries it and logs each attempt as `supabaseSync.write.retrying`.
+        let queuedWriteFailure = SupabaseSync.sendingQueuedWrite && message.message.hasPrefix("Response: Failure")
+        if !queuedWriteFailure {
+            ClientEventLogger.log("sdk.\(message.level)", detail: [
+                "system": .string(message.system),
+                "message": .string(message.message),
+                "fn": .string("\(message.function):\(message.line)")
+            ])
+        }
         // Auto-recovery hook (watch only): if the SDK reports a 401-like
         // failure, ask the iPhone to re-send the current AuthSession via
         // WC. Common cause is a stale refresh token after the watch's been

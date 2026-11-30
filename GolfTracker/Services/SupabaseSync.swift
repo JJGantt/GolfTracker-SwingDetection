@@ -1,16 +1,24 @@
 import Foundation
 import CoreLocation
+import Network
 import Supabase
 import SwiftData
 
 /// Mirrors every local mutation to Supabase via the supabase-swift SDK.
-/// Fire-and-forget from the caller's perspective; failed requests are queued
-/// on disk and retried on launch and via a periodic timer (the SDK doesn't
-/// provide offline queueing, so we still own that piece).
+/// Fire-and-forget from the caller's perspective; every write is queued on
+/// disk and sent in order (the SDK doesn't provide offline queueing, so we
+/// still own that piece).
 ///
-/// Called from every actor and queue. Its mutable state is the write queue and
-/// the `pumping` flag, both only touched under `queueLock`; the retry timer is
-/// created once, in `init`.
+/// A write that does not land is retried with `WriteRetry`'s backoff, and
+/// again at once when the network path returns (`NWPathMonitor`), when a
+/// session arrives and when the app comes to the front (`flush`). Nothing
+/// waits on a timer while the queue is empty. Each failed attempt is a
+/// `supabaseSync.write.retrying` row (not a failure: the write is still held);
+/// a write the server refuses is dropped and logged as the error
+/// `supabaseSync.write.rejected`.
+///
+/// Called from every actor and queue. Its mutable state (the write queue, the
+/// `pumping` flag and the backoff) is only touched under `queueLock`.
 final class SupabaseSync: @unchecked Sendable {
     static let shared = SupabaseSync()
 
@@ -35,19 +43,46 @@ final class SupabaseSync: @unchecked Sendable {
     }
     private let queueURL: URL
     private let queueLock = NSLock()
-    private var retryTimer: Timer?
     /// Every write this device has not had confirmed, oldest first, mirrored
     /// to `queueURL` after each change. Guarded by `queueLock`; the head is in
     /// flight while `pumping`.
     private var queue: [QueuedOperation] = []
     private var pumping = false
+    /// The wait after the last failed attempt (0 once one lands), the moment
+    /// before which the head is not sent again, the sleep that ends at that
+    /// moment, and how many attempts the head has failed.
+    private var backoff: TimeInterval = 0
+    private var nextAttempt = Date.distantPast
+    private var retryTask: Task<Void, Never>?
+    private var failedAttempts = 0
+    private var saveFailureLogged = false
+    private let monitor = NWPathMonitor()
+
+    /// Set while a queued write is in flight, so `ForwardingSupabaseLogger`
+    /// leaves that request's transport failure to this queue's own
+    /// `supabaseSync.write.retrying` row instead of reporting it as `sdk.error`.
+    @TaskLocal static var sendingQueuedWrite = false
 
     private init() {
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         self.queueURL = dir.appendingPathComponent("supabase_sync_queue.json")
         queue = loadQueue()
-        startRetryTimer()
+        monitor.pathUpdateHandler = { [weak self] path in
+            guard path.status == .satisfied else { return }
+            self?.flush()
+        }
+        monitor.start(queue: DispatchQueue(label: "SupabaseSync.path"))
+        DispatchQueue.main.async { [weak self] in self?.pump() }
+    }
+
+    /// Send what is queued now, whatever the backoff says. Called when the app
+    /// comes to the front and when a session arrives.
+    func flush() {
+        queueLock.lock()
+        nextAttempt = .distantPast
+        queueLock.unlock()
+        pump()
     }
 
     // MARK: - Public entrypoints
@@ -533,104 +568,151 @@ final class SupabaseSync: @unchecked Sendable {
         }
     }
 
-    private enum SendOutcome { case sent, retryLater, rejected }
+    private enum SendOutcome {
+        case sent
+        /// Not landed; `reason` is what went wrong, for the retry row.
+        case retryLater(reason: String)
+        /// Refused by the server: resending can never succeed.
+        case rejected(code: String, reason: String)
+    }
 
     /// Sends the queue one write at a time, oldest first, so the server applies
     /// this device's writes in the order they were made. (Each write used to
     /// be its own concurrent request, and a failed one was retried after newer
     /// ones had landed, so an old value could overwrite a new one.) A write
-    /// that doesn't reach the server holds the queue until the next write or
-    /// the 30s retry tick; one the server refuses outright is dropped, since
+    /// that doesn't reach the server holds the queue until its backoff ends or
+    /// `flush` is called; one the server refuses outright is dropped, since
     /// resending can never succeed and it would hold up everything behind it.
     private func pump() {
         queueLock.lock()
-        guard !pumping, let head = queue.first else { queueLock.unlock(); return }
+        guard !pumping, Date() >= nextAttempt, let head = queue.first else { queueLock.unlock(); return }
         pumping = true
         queueLock.unlock()
         Task { [weak self] in
             guard let self else { return }
-            let outcome = await self.send(head)
-            if outcome == .rejected {
-                ClientEventLogger.log("supabaseSync.write.rejected", level: .error, detail: [
-                    "table": .string(head.table), "kind": .string(head.kind.rawValue)
-                ])
+            let outcome = await Self.$sendingQueuedWrite.withValue(true) { await self.send(head) }
+            let detail: [String: AnyJSON] = ["table": .string(head.table), "kind": .string(head.kind.rawValue)]
+            let result = self.finishHead(outcome)
+            switch outcome {
+            case .sent:
+                if result.failedAttempts > 0 {
+                    ClientEventLogger.log("supabaseSync.write.recovered", detail: detail.merging([
+                        "attempts": .integer(result.failedAttempts + 1)
+                    ]) { a, _ in a })
+                }
+            case .retryLater(let reason):
+                ClientEventLogger.log("supabaseSync.write.retrying", detail: detail.merging([
+                    "attempt": .integer(result.failedAttempts),
+                    "retryInS": .integer(Int(result.retryIn)),
+                    "queued": .integer(result.queued),
+                    "error": .string(String(reason.prefix(300)))
+                ]) { a, _ in a })
+            case .rejected(let code, let reason):
+                ClientEventLogger.log("supabaseSync.write.rejected", level: .error, detail: detail.merging([
+                    "code": .string(code), "error": .string(String(reason.prefix(300)))
+                ]) { a, _ in a })
             }
-            if self.finishHead(outcome) { self.pump() }
+            if result.more { self.pump() }
         }
     }
 
-    /// Drops the head unless it has to be retried, and says whether more is
-    /// queued. Synchronous, so the lock is never held across a suspension.
-    private func finishHead(_ outcome: SendOutcome) -> Bool {
+    /// Drops the head unless it has to be retried, then either starts the
+    /// backoff over or sets the next one. Synchronous, so the lock is never
+    /// held across a suspension.
+    private func finishHead(_ outcome: SendOutcome)
+        -> (more: Bool, failedAttempts: Int, retryIn: TimeInterval, queued: Int) {
         queueLock.lock(); defer { queueLock.unlock() }
         pumping = false
-        guard outcome != .retryLater else { return false }
+        if case .retryLater = outcome {
+            failedAttempts += 1
+            backoff = WriteRetry.nextDelay(after: backoff)
+            nextAttempt = Date().addingTimeInterval(backoff)
+            scheduleRetry(after: backoff)
+            return (false, failedAttempts, backoff, queue.count)
+        }
+        let failed = failedAttempts
+        failedAttempts = 0
+        backoff = 0
+        nextAttempt = .distantPast
+        retryTask?.cancel()
+        retryTask = nil
         if !queue.isEmpty { queue.removeFirst() }
         saveQueue(queue)
-        return !queue.isEmpty
+        return (!queue.isEmpty, failed, 0, queue.count)
+    }
+
+    /// A clock arrival, not a poll: the one moment the backoff ends. Armed only
+    /// after a failed attempt, so an empty or healthy queue has no timer.
+    /// Called under `queueLock`.
+    private func scheduleRetry(after delay: TimeInterval) {
+        retryTask?.cancel()
+        retryTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(delay))
+            guard !Task.isCancelled else { return }
+            self?.pump()
+        }
     }
 
     private func send(_ op: QueuedOperation) async -> SendOutcome {
-        guard currentAccessToken != nil else { return .retryLater }
+        guard currentAccessToken != nil else { return .retryLater(reason: "no session") }
+        let rejected = SendOutcome.rejected(code: "", reason: "malformed queued write")
         do {
             switch op.kind {
             case .upsert:
                 guard let body = op.payloadJSON,
                       let json = try? JSONDecoder().decode(AnyJSON.self, from: body),
-                      let onConflict = op.onConflict else { return .rejected }
+                      let onConflict = op.onConflict else { return rejected }
                 try await supabase.from(op.table).upsert(json, onConflict: onConflict).execute()
             case .delete:
-                guard let col = op.filterColumn, let val = op.filterValue else { return .rejected }
+                guard let col = op.filterColumn, let val = op.filterValue else { return rejected }
                 try await supabase.from(op.table).delete().eq(col, value: val).execute()
             case .rpc:
                 guard let function = op.function, let body = op.payloadJSON,
-                      let json = try? JSONDecoder().decode(AnyJSON.self, from: body) else { return .rejected }
+                      let json = try? JSONDecoder().decode(AnyJSON.self, from: body) else { return rejected }
                 try await supabase.client.rpc(function, params: json).execute()
             case .update:
                 guard let body = op.payloadJSON,
                       let json = try? JSONDecoder().decode(AnyJSON.self, from: body),
-                      let col = op.filterColumn, let val = op.filterValue else { return .rejected }
+                      let col = op.filterColumn, let val = op.filterValue else { return rejected }
                 try await supabase.from(op.table).update(json).eq(col, value: val).execute()
             }
             return .sent
         } catch let error as PostgrestError {
-            dprint("[SupabaseSync] \(op.kind.rawValue) \(op.table) failed: \(error)")
-            return Self.isPermanent(error.code) ? .rejected : .retryLater
+            let reason = "\(error.code ?? "") \(error.message)"
+            return WriteRetry.isPermanent(error.code)
+                ? .rejected(code: error.code ?? "", reason: reason) : .retryLater(reason: reason)
+        } catch let error as HTTPError {
+            let status = error.response.statusCode
+            let reason = "HTTP \(status) \(String(decoding: error.data.prefix(200), as: UTF8.self))"
+            return WriteRetry.isRefused(status: status)
+                ? .rejected(code: "HTTP \(status)", reason: reason) : .retryLater(reason: reason)
         } catch {
-            dprint("[SupabaseSync] \(op.kind.rawValue) \(op.table) failed: \(error)")
-            return .retryLater
+            return .retryLater(reason: String(describing: error))
         }
-    }
-
-    /// Errors that resending can't fix: a malformed request (PGRST1xx/2xx) or
-    /// the database refusing the data (SQLSTATE class 22 data exception, 23
-    /// constraint violation, 42 undefined column/table or privilege). Auth
-    /// errors (PGRST3xx) and anything without a code are retried.
-    static func isPermanent(_ code: String?) -> Bool {
-        guard let code else { return false }
-        if code.hasPrefix("PGRST") { return code.hasPrefix("PGRST1") || code.hasPrefix("PGRST2") }
-        return ["22", "23", "42"].contains(String(code.prefix(2)))
     }
 
     private func loadQueue() -> [QueuedOperation] {
-        guard let data = try? Data(contentsOf: queueURL),
-              let queue = try? JSONDecoder().decode([QueuedOperation].self, from: data) else {
+        guard let data = try? Data(contentsOf: queueURL) else { return [] }
+        do {
+            return try JSONDecoder().decode([QueuedOperation].self, from: data)
+        } catch {
+            ClientEventLogger.log("supabaseSync.queue.loadFailed", detail: [
+                "bytes": .integer(data.count), "error": ClientEventLogger.describe(error)
+            ])
             return []
         }
-        return queue
     }
 
+    /// Called under `queueLock`.
     private func saveQueue(_ queue: [QueuedOperation]) {
-        guard let data = try? JSONEncoder().encode(queue) else { return }
-        try? data.write(to: queueURL)
-    }
-
-    private func startRetryTimer() {
-        retryTimer?.invalidate()
-        retryTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
-            self?.pump()
+        do {
+            try JSONEncoder().encode(queue).write(to: queueURL, options: .atomic)
+        } catch {
+            // Once a launch: every queue change saves again.
+            guard !saveFailureLogged else { return }
+            saveFailureLogged = true
+            ClientEventLogger.log("supabaseSync.queue.saveFailed", detail: ["error": ClientEventLogger.describe(error)])
         }
-        DispatchQueue.main.async { [weak self] in self?.pump() }
     }
 
     private func iso(_ date: Date) -> String {

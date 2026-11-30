@@ -31,7 +31,12 @@ final class WatchAuthSession: ObservableObject, @unchecked Sendable {
     /// already owned by `WatchDataStore` for club hydration — a second consumer
     /// taking it would silently clobber the first.
     @MainActor @Published private(set) var session: AuthSession? {
-        didSet { mirror.withLock { [session] in $0 = session } }
+        didSet {
+            mirror.withLock { [session] in $0 = session }
+            // Writes queued without a usable session go now rather than at
+            // the end of their backoff.
+            if session != nil { SupabaseSync.shared.flush() }
+        }
     }
 
     /// Notified on main whenever the session changes (sign-in, refresh,

@@ -32,7 +32,12 @@ final class AuthManager: NSObject, ObservableObject, @unchecked Sendable {
     static let shared = AuthManager()
 
     @MainActor @Published private(set) var session: AuthSession? {
-        didSet { mirror.withLock { [session] in $0 = session } }
+        didSet {
+            mirror.withLock { [session] in $0 = session }
+            // Writes queued without a usable session go now rather than at
+            // the end of their backoff.
+            if session != nil { SupabaseSync.shared.flush() }
+        }
     }
     @MainActor @Published private(set) var isSigningIn = false
 

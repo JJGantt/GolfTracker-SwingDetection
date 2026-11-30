@@ -29,12 +29,20 @@ says something else (`detectorConfig.rejected`, `stroke.record.noClub`). Put wha
 `detail.error` (else `detail.message`, else `detail.reason`), cut at `UserInfo=` so one NSURLError is one
 incident rather than one per request.
 
-A failure that a retry or a fallback already handles (a WatchConnectivity send that falls back to the
-application context, a `SupabaseSync` write queued to retry) stays a `dprint`.
+A failure that a retry or a fallback already handles is still a row, but not a failure row: an event
+name that does not end in a failure word, at the default level. A `SupabaseSync` write that did not
+land is `supabaseSync.write.retrying` on every attempt (table, kind, attempt, `retryInS`, error) and
+`supabaseSync.write.recovered` once it lands. What the retry cannot fix is the error: a write the
+server refuses (`supabaseSync.write.rejected`, by the same `WriteRetry` rule as the outbox below).
+`SupabaseSync` writes are never given up on, so a write stuck behind a server that keeps failing shows
+only as `retrying` rows. (A WatchConnectivity send that falls back to the application context stays a
+`dprint`.)
 
 `sdk.error` rows are the Supabase SDK's own error log (`ForwardingSupabaseLogger`), which includes every
 failed HTTP request. The logger's own requests to `client_events` are left out of it: the outbox keeps
-those rows and reports a refusal itself.
+those rows and reports a refusal itself. So is the transport failure of a queued `SupabaseSync` write
+(`SupabaseSync.sendingQueuedWrite`, a task-local set while one is in flight), which that write's own
+`retrying` row records; an auth refresh failing inside such a request is left out with it.
 
 ## The outbox: nothing lost to a dead network
 
@@ -44,7 +52,8 @@ accepted it:
 - one batch (up to 500 rows) in flight; rows leave only once the upsert returns;
 - each row has a client-made `id` and is sent with ignore-duplicates, so a batch resent after a lost
   answer is neither stored nor reported twice;
-- a failed send backs off (5 s doubling to 5 min) and is tried again at that moment, when
+- a failed send backs off (`WriteRetry`: 5 s doubling to 5 min, reset by a success) and is tried
+  again at that moment, when
   `NWPathMonitor` sees the network return, and when the app comes to the front
   (`ClientEventLogger.flush()` from each app's `scenePhase`);
 - while anything waits, the outbox is saved to Application Support (`client_events_outbox.json`) and
@@ -53,8 +62,8 @@ accepted it:
   that never gets a session (its `watchAuth.setSession.failed`) holds its rows until it does;
 - capped at 2,000 rows, oldest dropped, the count sent as `clientEvents.outbox.dropped`.
 
-Its own failures are error rows: a batch the server refuses outright (`SupabaseSync.isPermanent`, a
-schema or policy error) is dropped and replaced by `clientEvents.write.rejected`; an outbox that cannot
+Its own failures are error rows: a batch the server refuses outright (`WriteRetry.isPermanent`, a
+schema or policy error, or `WriteRetry.isRefused`, a 4xx with no PostgREST body) is dropped and replaced by `clientEvents.write.rejected`; an outbox that cannot
 be saved logs `clientEvents.outbox.saveFailed`.
 
 ## In the database: migration 00060
