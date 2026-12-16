@@ -525,6 +525,7 @@ GolfTracker/                              # iOS app target
 │   ├── LocationManager.swift             # GPS tracking
 │   ├── StatsEngine.swift                 # Statistics calculations
 │   ├── RowVersion.swift                  # Which copy of a synced row is newer (server updated_at, µs) — shared
+│   ├── StrokeRules.swift                 # No hole after the 18th; when a swing replaces the previous stroke as practice — shared
 │   ├── OSMCourseService.swift            # Overpass + Supabase OSM cache (shared with watch target)
 │   ├── PlaygroupChannel.swift            # Realtime presence + other-player strokes + shared-scorecard fetch (shared)
 │   ├── WatchMessages.swift               # Typed WatchConnectivity messages and context keys, wire-compatible with older builds (shared)
