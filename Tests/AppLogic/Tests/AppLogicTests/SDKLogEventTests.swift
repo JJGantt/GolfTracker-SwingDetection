@@ -22,4 +22,13 @@ final class SDKLogEventTests: XCTestCase {
         XCTAssertEqual(SDKLogEvent.name(level: "error", message: "Response: Failure NSURLErrorDomain -1001"), "sdk.error")
         XCTAssertEqual(SDKLogEvent.name(level: "warning", message: "signOut called without a session"), "sdk.warning")
     }
+
+    func testRawUploadConflictIsTheLateCopyAlreadyStored() {
+        XCTAssertEqual(RawAccelUploadEvent.name(storageStatusCode: "409"), "swing.upload.raw.alreadyStored")
+    }
+
+    func testOtherRawUploadRefusalsStayFailures() {
+        XCTAssertEqual(RawAccelUploadEvent.name(storageStatusCode: "403"), "swing.upload.raw.failed")
+        XCTAssertEqual(RawAccelUploadEvent.name(storageStatusCode: nil), "swing.upload.raw.failed")
+    }
 }

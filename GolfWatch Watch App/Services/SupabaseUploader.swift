@@ -958,7 +958,8 @@ final class SupabaseUploader: Sendable {
             ])
             dprint("⌚ [SupabaseUploader] rawAccelCSV(\(event.rawAccelSlice.count) samples) uploaded")
         } catch {
-            ClientEventLogger.log("swing.upload.raw.failed", detail: [
+            let status = (error as? StorageError)?.statusCode
+            ClientEventLogger.log(RawAccelUploadEvent.name(storageStatusCode: status), detail: [
                 "eventId": .string(event.id.uuidString),
                 "storagePath": .string(storagePath),
                 "error": .string("\(error)")

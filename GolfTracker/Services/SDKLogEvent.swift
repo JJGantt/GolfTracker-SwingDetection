@@ -19,3 +19,18 @@ enum SDKLogEvent {
         return "sdk.\(level)"
     }
 }
+
+/// The `client_events` name the watch's first 800Hz upload
+/// (`SupabaseUploader.uploadRawAccelCSV`) writes when Storage refuses it.
+/// `uploadRawAccelLate` writes the same path with `upsert: true` and a longer
+/// slice, and it can land first; the first upload then gets 409 Duplicate.
+/// The longer copy is the one meant to be kept, so that is not a failure, and
+/// the first upload must not overwrite it.
+enum RawAccelUploadEvent {
+    static let alreadyStored = "swing.upload.raw.alreadyStored"
+    static let failed = "swing.upload.raw.failed"
+
+    static func name(storageStatusCode: String?) -> String {
+        storageStatusCode == "409" ? alreadyStored : failed
+    }
+}

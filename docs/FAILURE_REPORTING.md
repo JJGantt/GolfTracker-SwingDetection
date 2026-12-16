@@ -54,6 +54,8 @@ The SDK's "Failed to retrieve session: errSecItemNotFound" (an empty keychain, l
 call while signed out) is written as `auth.noStoredSession`, which is not a failure: signed out is a
 state, and what it stops reports itself (`watchAuth.setSession.failed`, `testmode.bootstrap.bail.noAuth`).
 The rule is `SDKLogEvent`; any other keychain error is still `sdk.error`.
+The watch's first 800Hz upload refused with Storage 409 is `swing.upload.raw.alreadyStored`, not a
+failure: the longer late copy (`uploadRawAccelLate`) got there first (`RawAccelUploadEvent`).
 
 ## The outbox: nothing lost to a dead network
 
