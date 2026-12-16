@@ -50,6 +50,10 @@ failed HTTP request. The logger's own requests to `client_events` are left out o
 those rows and reports a refusal itself. So is the transport failure of a queued `SupabaseSync` write
 (`SupabaseSync.sendingQueuedWrite`, a task-local set while one is in flight), which that write's own
 `retrying` row records; an auth refresh failing inside such a request is left out with it.
+The SDK's "Failed to retrieve session: errSecItemNotFound" (an empty keychain, logged on every auth
+call while signed out) is written as `auth.noStoredSession`, which is not a failure: signed out is a
+state, and what it stops reports itself (`watchAuth.setSession.failed`, `testmode.bootstrap.bail.noAuth`).
+The rule is `SDKLogEvent`; any other keychain error is still `sdk.error`.
 
 ## The outbox: nothing lost to a dead network
 

@@ -135,9 +135,11 @@
 		07510C5C7D213B58E44CACA3 /* StrokeRules.swift in Sources */ = {isa = PBXBuildFile; fileRef = 727337D435238D8C679AAB8A /* StrokeRules.swift */; };
 		0D8740953EC14F3F1D50D106 /* RowVersion.swift in Sources */ = {isa = PBXBuildFile; fileRef = 04D2C18FD1192C85C9BC6703 /* RowVersion.swift */; };
 		A1F0C0DE5EED000000000002 /* WriteRetry.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1F0C0DE5EED000000000001 /* WriteRetry.swift */; };
+		A1F0C0DE5EED0000000000A2 /* SDKLogEvent.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1F0C0DE5EED0000000000A1 /* SDKLogEvent.swift */; };
 		17D0B78580F331F6B80FE755 /* StrokeRules.swift in Sources */ = {isa = PBXBuildFile; fileRef = 727337D435238D8C679AAB8A /* StrokeRules.swift */; };
 		B8149472A2C3C602E61FB17E /* RowVersion.swift in Sources */ = {isa = PBXBuildFile; fileRef = 04D2C18FD1192C85C9BC6703 /* RowVersion.swift */; };
 		A1F0C0DE5EED000000000003 /* WriteRetry.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1F0C0DE5EED000000000001 /* WriteRetry.swift */; };
+		A1F0C0DE5EED0000000000A3 /* SDKLogEvent.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1F0C0DE5EED0000000000A1 /* SDKLogEvent.swift */; };
 		6312A7BF12A6F8DD57DE324F /* TimeWindowBuffer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6B3389ABF55B3A667CD3A6FA /* TimeWindowBuffer.swift */; };
 		A51AA535DF0E7CF0EBC9B579 /* RoundStoreShared.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC3139C8B2B487D314C4F14A /* RoundStoreShared.swift */; };
 		D11FE4A2D96EB6C8E0A69668 /* RoundStoreShared.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC3139C8B2B487D314C4F14A /* RoundStoreShared.swift */; };
@@ -302,6 +304,7 @@
 		04D2C18FD1192C85C9BC6703 /* RowVersion.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RowVersion.swift; sourceTree = "<group>"; };
 		727337D435238D8C679AAB8A /* StrokeRules.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StrokeRules.swift; sourceTree = "<group>"; };
 		A1F0C0DE5EED000000000001 /* WriteRetry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WriteRetry.swift; sourceTree = "<group>"; };
+		A1F0C0DE5EED0000000000A1 /* SDKLogEvent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SDKLogEvent.swift; sourceTree = "<group>"; };
 		6B3389ABF55B3A667CD3A6FA /* TimeWindowBuffer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TimeWindowBuffer.swift; sourceTree = "<group>"; };
 		CC3139C8B2B487D314C4F14A /* RoundStoreShared.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RoundStoreShared.swift; sourceTree = "<group>"; };
 		22383FB6599D294033EFE86C /* GreenCandidates.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GreenCandidates.swift; sourceTree = "<group>"; };
@@ -537,6 +540,7 @@
 				04D2C18FD1192C85C9BC6703 /* RowVersion.swift */,
 				727337D435238D8C679AAB8A /* StrokeRules.swift */,
 				A1F0C0DE5EED000000000001 /* WriteRetry.swift */,
+				A1F0C0DE5EED0000000000A1 /* SDKLogEvent.swift */,
 				6ARLEVAL00000000000000F0 /* RoundLifecycleEvaluator.swift */,
 				6ARTRECON00000000000000F0 /* RealtimeReconnect.swift */,
 				6APGCHAN00000000000000E0 /* PlaygroupChannel.swift */,
@@ -798,6 +802,7 @@
 				0D8740953EC14F3F1D50D106 /* RowVersion.swift in Sources */,
 				07510C5C7D213B58E44CACA3 /* StrokeRules.swift in Sources */,
 				A1F0C0DE5EED000000000002 /* WriteRetry.swift in Sources */,
+				A1F0C0DE5EED0000000000A2 /* SDKLogEvent.swift in Sources */,
 				E4F925C1F0D4499B99626884 /* CourseDetailView.swift in Sources */,
 				6A6298202F0A0A3700303CB6 /* StrokeDetailsView.swift in Sources */,
 				6A6298212F0A0A3700303CB6 /* FloatingButtonsView.swift in Sources */,
@@ -891,6 +896,7 @@
 				B8149472A2C3C602E61FB17E /* RowVersion.swift in Sources */,
 				17D0B78580F331F6B80FE755 /* StrokeRules.swift in Sources */,
 				A1F0C0DE5EED000000000003 /* WriteRetry.swift in Sources */,
+				A1F0C0DE5EED0000000000A3 /* SDKLogEvent.swift in Sources */,
 				6A27A5742EF7ABA000D64047 /* AddHoleNavigationView.swift in Sources */,
 				6AD5EAB82EE3B79B00DDDCF0 /* ContentView.swift in Sources */,
 				6AD5EACF2EE47B1500DDDCF0 /* WatchConnectivityManager.swift in Sources */,

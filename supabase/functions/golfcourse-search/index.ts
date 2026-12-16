@@ -7,17 +7,22 @@
 //
 // Endpoints (all POST):
 //   { query: "hyde park" }       → search by name; returns full course list
-//   { courseId: 29970 }          → fetch single course by GolfCourseAPI id
+//   { courseId: 1709913573574 }  → fetch single course by its app id (ids.ts)
 //
-// Always returns: { courses: [GolfCourseAPICourse, ...] }
+// Always returns: { courses: [GolfCourseAPICourse, ...] }, each with its app
+// id (ids.ts) and full tees. GolfCourseAPI's search answers with a summary
+// per course (tee COUNTS), so every hit, up to MAX_SEARCH_DETAILS, is fetched
+// in full: the app's tee picker and the cache below need the tee boxes.
 //
 // Cache write happens in the background — request returns as soon as we have
 // the API response; cache writes don't block the user.
 
 import { serve } from "https://deno.land/std@0.224.0/http/server.ts"
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0"
+import { toAppId, toProviderId } from "./ids.ts"
 
 const GOLF_COURSE_API_BASE = "https://api.golfcourseapi.com/v1"
+const MAX_SEARCH_DETAILS = 10
 
 // Pulled from Supabase function secrets (`supabase secrets set ...`).
 const GOLF_COURSE_API_KEY = Deno.env.get("GOLF_COURSE_API_KEY") ?? ""
@@ -31,7 +36,7 @@ const admin = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY)
 
 interface RequestBody {
   query?: string
-  courseId?: number
+  courseId?: number | string
 }
 
 interface APITeeBox {
@@ -53,7 +58,7 @@ interface APITeeBox {
 }
 
 interface APICourse {
-  id: number
+  id: number // the app id; GolfCourseAPI's own is a string (ids.ts)
   club_name?: string
   course_name?: string
   location?: {
@@ -91,7 +96,8 @@ serve(async (req: Request) => {
   try {
     let courses: APICourse[]
     if (body.courseId !== undefined) {
-      const single = await fetchCourse(body.courseId)
+      const providerId = toProviderId(body.courseId)
+      const single = providerId ? await fetchCourse(providerId) : null
       courses = single ? [single] : []
     } else if (body.query) {
       courses = await searchCourses(body.query)
@@ -114,6 +120,11 @@ serve(async (req: Request) => {
   }
 })
 
+// deno-lint-ignore no-explicit-any
+function withAppId(course: any): APICourse {
+  return { ...course, id: toAppId(course.id) }
+}
+
 async function searchCourses(query: string): Promise<APICourse[]> {
   const url = `${GOLF_COURSE_API_BASE}/search?search_query=${encodeURIComponent(query)}`
   const res = await fetch(url, {
@@ -123,11 +134,14 @@ async function searchCourses(query: string): Promise<APICourse[]> {
     throw new Error(`GolfCourseAPI search ${res.status}: ${await res.text()}`)
   }
   const data = await res.json()
-  return data.courses ?? []
+  // deno-lint-ignore no-explicit-any
+  const hits: any[] = data.courses ?? []
+  const full = await Promise.all(hits.slice(0, MAX_SEARCH_DETAILS).map((c) => fetchCourse(c.id)))
+  return full.filter((c): c is APICourse => c !== null)
 }
 
-async function fetchCourse(courseId: number): Promise<APICourse | null> {
-  const url = `${GOLF_COURSE_API_BASE}/courses/${courseId}`
+async function fetchCourse(providerId: string): Promise<APICourse | null> {
+  const url = `${GOLF_COURSE_API_BASE}/courses/${encodeURIComponent(providerId)}`
   const res = await fetch(url, {
     headers: { Authorization: `Key ${GOLF_COURSE_API_KEY}` },
   })
@@ -136,7 +150,7 @@ async function fetchCourse(courseId: number): Promise<APICourse | null> {
     throw new Error(`GolfCourseAPI lookup ${res.status}: ${await res.text()}`)
   }
   const data = await res.json()
-  return data.course ?? null
+  return data.course ? withAppId(data.course) : null
 }
 
 async function cacheCourses(courses: APICourse[]): Promise<void> {

@@ -59,7 +59,7 @@ struct ForwardingSupabaseLogger: SupabaseLogger {
         // retries it and logs each attempt as `supabaseSync.write.retrying`.
         let queuedWriteFailure = SupabaseSync.sendingQueuedWrite && message.message.hasPrefix("Response: Failure")
         if !queuedWriteFailure {
-            ClientEventLogger.log("sdk.\(message.level)", detail: [
+            ClientEventLogger.log(SDKLogEvent.name(level: "\(message.level)", message: message.message), detail: [
                 "system": .string(message.system),
                 "message": .string(message.message),
                 "fn": .string("\(message.function):\(message.line)")
