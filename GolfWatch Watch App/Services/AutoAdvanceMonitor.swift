@@ -214,7 +214,11 @@ final class AutoAdvanceMonitor: ObservableObject {
 
     /// Geometry-mode case: no next hole exists yet. Creates one (no
     /// coordinate) so HolePlacementView's `needsFlagPlacement` flow takes over.
+    /// Nothing happens after the 18th hole (`StrokeRules.maxHoleNumber`): a course with
+    /// hand-placed holes has no scorecard saying 18 is the last, and walking off its green
+    /// added a hole 19.
     private func fireAddNext(from currentHole: Hole, reason: String) {
+        guard StrokeRules.mayAddHole(after: currentHole.number) else { return }
         let store = WatchDataStore.shared
         WKInterfaceDevice.current().play(.success)
         if !(store.currentRound?.isHoleCompleted(currentHole.number) ?? true) {

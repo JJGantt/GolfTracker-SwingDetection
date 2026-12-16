@@ -887,7 +887,7 @@ What the data shows:
 - Connectivity was poor: 1,028 "network connection was lost" and 161 timeouts from the SDK;
   134 first raw-accel uploads failed and the 2.5 s late re-upload landed 156 times.
 
-Open defects it surfaced (traced 2026-12-16, none fixed yet):
+Defects it surfaced (traced 2026-12-16; fixed the same day, each entry says how):
 
 - **D1 — Practice-replaced strokes come back on the server, which shows up as duplicate stroke
   numbers.** Hole 3 has two stroke 5s, hole 5 three stroke 3s, hole 9 two stroke 6s: 4 extra
@@ -900,16 +900,21 @@ Open defects it surfaced (traced 2026-12-16, none fixed yet):
   (-1005 / -1001) landing server-side after the delete that followed it; the API logs that would
   confirm it have expired. The same queue is in the current build, so it can still happen. A fix
   has to make a deleted stroke id impossible to re-insert (a tombstone the insert checks).
+  **Fixed** by migration 00061 (applied; `supabase/tests/stroke_tombstones.sh`): a deleted stroke's id
+  is remembered and any later insert of it is skipped. Server-side, so it holds for every build.
 - **D2 — "Putts replaced as practice" are not putts on the green.** The putt exemption looks at
   the NEW swing's type: a putt is never the swing that replaces. The four rows are earlier
   motions the detector classed as putts (no location is involved) that a following full swing
   replaced: on the tee or fairway with Drive, 5-Wood and 6-Iron selected (holes 1, 2, 14, likely
   waggles or half practice swings, correctly replaced), and hole 10 with Lob selected, 37 s
   before the next swing (possibly a real chip lost). Nothing exempts a putt from BEING replaced.
+  **Fixed in the app** (next build): a putt-classed stroke is never replaced (`StrokeRules`). The
+  waggles it used to remove are left for the stroke audit to remove.
 - **D3 — Hole 19.** `AutoAdvanceMonitor.fireAddNext` adds a hole when you walk 10 yd off the last
   green and no next hole exists; at a course whose holes are hand-placed (Wedgefield) the watch
   does not know 18 is the last, so walking off 18 made hole 19, and a motion 3 minutes later
   became its stroke. The finish-hole button (`isLastHole` → `addNextHole`) does the same.
+  **Fixed in the app** (next build): no hole is added after 18 (`StrokeRules.maxHoleNumber`).
 
 Measured alongside:
 

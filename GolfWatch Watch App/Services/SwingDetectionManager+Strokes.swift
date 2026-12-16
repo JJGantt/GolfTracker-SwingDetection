@@ -7,29 +7,27 @@ import StrokeSaverAlgorithms
 extension SwingDetectionManager {
 
     /// Whether a new auto-added swing should replace the previous auto-added
-    /// stroke (= treat as practice swing). True when **both** signals say
-    /// the user hasn't moved between the previous stroke and the new
-    /// detection: GPS distance < ignorePracticeRadius AND step count <
-    /// stepGateThreshold. Step count is read from
-    /// `stepsSinceLastDetectedSwing` (live CMPedometer counter, reset on
-    /// every detection).
-    ///
-    /// Putts are exempted (always returns false) — they're inherently
-    /// short and would dedup tap-ins. Same for non-putt strokes outside
-    /// the radius+step gates.
+    /// stroke (= treat as practice swing): the player has not moved (GPS within
+    /// `ignorePracticeRadius` AND fewer than `stepGateThreshold` steps since the
+    /// previous detection, `stepsSinceLastDetectedSwing`), and neither the new
+    /// swing nor the stroke it would replace is a putt (`StrokeRules`).
     ///
     /// Both gates configurable via UserDefaults — set the step threshold
     /// arbitrarily high to disable the step half of the AND.
     func shouldReplacePreviousStroke(newLocation: CLLocationCoordinate2D,
                                      previousLocation: CLLocationCoordinate2D,
-                                     swingType: SwingType) -> Bool {
-        guard ignorePractice, swingType != .putt else { return false }
+                                     swingType: SwingType,
+                                     previousSwingType: SwingType) -> Bool {
+        guard ignorePractice else { return false }
         let newLoc = CLLocation(latitude: newLocation.latitude, longitude: newLocation.longitude)
         let prevLoc = CLLocation(latitude: previousLocation.latitude, longitude: previousLocation.longitude)
-        let distanceYards = newLoc.distance(from: prevLoc) * 1.09361
-        let stillNearby = distanceYards <= ignorePracticeRadius
-        let stillFew = stepsSinceLastDetectedSwing < stepGateThreshold
-        return stillNearby && stillFew
+        return StrokeRules.replacesPreviousAsPractice(
+            distanceYards: newLoc.distance(from: prevLoc) * 1.09361,
+            stepsSincePrevious: stepsSinceLastDetectedSwing,
+            radiusYards: ignorePracticeRadius,
+            stepThreshold: stepGateThreshold,
+            newIsPutt: swingType == .putt,
+            previousIsPutt: previousSwingType == .putt)
     }
 
     func clearLastSwing() {

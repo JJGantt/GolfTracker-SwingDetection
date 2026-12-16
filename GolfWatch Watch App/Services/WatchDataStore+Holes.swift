@@ -13,7 +13,12 @@ extension WatchDataStore {
             ClientEventLogger.log("addNextHole.guardFailed")
             return
         }
-        let nextHoleNumber = (round.holes.map(\.number).max() ?? 0) + 1
+        let lastNumber = round.holes.map(\.number).max() ?? 0
+        guard StrokeRules.mayAddHole(after: lastNumber) else {
+            ClientEventLogger.log("addNextHole.refusedPastLastHole", detail: ["lastHole": .integer(lastNumber)])
+            return
+        }
+        let nextHoleNumber = lastNumber + 1
         let holeId = Hole.roundHoleId(roundId: round.id, number: nextHoleNumber)
         // If canonical resolution covers this hole_number (this user's
         // own pick or cross-user voting threshold), pre-populate so

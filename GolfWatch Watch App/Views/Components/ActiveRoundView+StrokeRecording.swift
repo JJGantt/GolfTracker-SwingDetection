@@ -280,7 +280,8 @@ extension ActiveRoundView {
            swingDetector.shouldReplacePreviousStroke(
                newLocation: swing.location,
                previousLocation: prevLoc,
-               swingType: swing.swingType
+               swingType: swing.swingType,
+               previousSwingType: last.swingType
            ) {
             store.deleteLastStroke()
             SupabaseUploader.shared.markPracticeSwing(eventId: last.eventId)
@@ -303,7 +304,7 @@ extension ActiveRoundView {
         // after the synchronous upload). Without an event id we still record
         // the stroke — it just won't be flippable on undo.
         if let strokeId = strokeId, let eventId = swingDetector.lastSwingEventId {
-            autoAddStack.append((strokeId: strokeId, eventId: eventId))
+            autoAddStack.append((strokeId: strokeId, eventId: eventId, swingType: swing.swingType))
         }
         // Consume the published id so a later manual add doesn't reuse it.
         swingDetector.lastSwingEventId = nil
@@ -380,8 +381,9 @@ extension ActiveRoundView {
         // Haptic feedback - directionUp for hole completion
         WKInterfaceDevice.current().play(.directionUp)
 
-        // If this was the last hole, automatically add next hole (which will show flag placement)
-        if isLastHole {
+        // If this was the last hole, automatically add next hole (which will show flag placement),
+        // unless it was the 18th (StrokeRules.maxHoleNumber).
+        if isLastHole, let number = store.currentHole?.number, StrokeRules.mayAddHole(after: number) {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
                 store.addNextHole()
             }

@@ -1,6 +1,7 @@
 import SwiftUI
 import MapKit
 import WatchKit
+import StrokeSaverAlgorithms
 
 struct ActiveRoundView: View {
     @StateObject var store = WatchDataStore.shared
@@ -62,7 +63,7 @@ struct ActiveRoundView: View {
     /// screen pops from the top: deletes the stroke and edits the swing_event
     /// row to false_positive/high. Manual strokes are NOT in this stack
     /// (they're undoable via the same button but skip event labeling).
-    @State var autoAddStack: [(strokeId: UUID, eventId: UUID)] = []
+    @State var autoAddStack: [(strokeId: UUID, eventId: UUID, swingType: SwingType)] = []
     @State var lastAutoAddedLocation: CLLocationCoordinate2D?  // GPS of last auto-added stroke for practice replacement
     @FocusState var isMapFocused: Bool
     @FocusState var isMainViewFocused: Bool

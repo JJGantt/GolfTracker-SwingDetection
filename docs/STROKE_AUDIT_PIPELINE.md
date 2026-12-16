@@ -82,9 +82,34 @@ on Fly first, per the three-machines rule in `~/CLAUDE.md`.
 The call gets:
 
 - the three-panel plot of this upload (rendered server-side from the stored CSVs);
-- a fixed set of labelled reference plots (putts, full swings, non-strokes), prompt-cached;
+- **a reviewer brief**: a focused document written for the reviewer alone, not the project docs.
+  It says what a stroke is and how each kind shows in the three panels (the shapes above, and
+  their variants: long and short putts, chips, pitches, punch shots, full swings with each club,
+  practice swings and waggles, and the kinds of non-strokes), what each context field means and
+  how far to trust it (the labels section above), and that a doubtful shape is a stroke: the
+  reviewer removes a stroke only when it is clearly not one;
+- **many reference plots**, labelled by what they really are (judged from the plot, not taken from
+  `classification`), chosen from the archive of recorded strokes to cover the whole range of
+  shapes, speeds and magnitudes, plus the non-strokes; prompt-cached so they cost little per call;
+- **the archive in numbers**: for every recorded stroke kind, the measured ranges (peak rotation,
+  impact strength, durations), so a shape at an unusual magnitude is compared against what real
+  strokes have done;
 - context: club selected, hole, distance to the green polygon, steps since the last stroke, the
   detector's own classification (marked as the detector's).
+
+**Tested before it acts.** Its verdicts do not touch a round until it passes an evaluation on
+the archive, reported to Jared with every disagreement shown as a plot:
+
+- every recorded real stroke not used as a reference (all shapes, clubs, speeds and magnitudes),
+  to measure how often it calls a real stroke "not a stroke"; the point is that it is not too
+  picky, and the target is that it never does;
+- the known non-strokes (undone detections, farmed false positives from Swing Test sessions), to
+  measure what it catches;
+- the rows whose stored label is wrong (the 2026-09-07 putts stored as false positives), to check
+  it judges the shape and not the label.
+
+The evaluation is a script that can be re-run whenever the brief, the references or the model
+change, and its latest result is written here.
 
 Its verdict **stands on its own**; Jared does not confirm it:
 
