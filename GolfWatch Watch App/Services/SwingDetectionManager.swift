@@ -26,7 +26,6 @@ final class SwingDetectionManager: NSObject, ObservableObject, @unchecked Sendab
         q.maxConcurrentOperationCount = 1
         return q
     }()
-    var extendedSession: WKExtendedRuntimeSession?
 
     @Published var lastDetectedSwing: DetectedSwing?
     /// For the UI. Code off the main thread reads `monitoringActive`: the
@@ -530,16 +529,6 @@ final class SwingDetectionManager: NSObject, ObservableObject, @unchecked Sendab
         }
     }
 
-    // MARK: - Extended runtime session
-
-    func startExtendedSession() {
-        let session = WKExtendedRuntimeSession()
-        session.delegate = self
-        session.start()
-        extendedSession = session
-        dprint("⌚ [SwingDetection] Extended runtime session started")
-    }
-
 }
 
 // MARK: - Algorithm log values
@@ -563,29 +552,5 @@ extension SwingDetectionManager {
         if WCSession.default.isReachable {
             WCSession.default.sendMessage(WatchMessage.watchLog(message).dictionary, replyHandler: nil, errorHandler: nil)
         }
-    }
-}
-
-// MARK: - WKExtendedRuntimeSessionDelegate
-
-extension SwingDetectionManager: WKExtendedRuntimeSessionDelegate {
-    func extendedRuntimeSessionDidStart(_ extendedRuntimeSession: WKExtendedRuntimeSession) {
-        dprint("⌚ [SwingDetection] Extended runtime session active — screen-off haptics enabled")
-    }
-
-    func extendedRuntimeSessionWillExpire(_ extendedRuntimeSession: WKExtendedRuntimeSession) {
-        dprint("⌚ [SwingDetection] Extended runtime session expiring — restarting")
-        startExtendedSession()
-    }
-
-    func extendedRuntimeSession(_ extendedRuntimeSession: WKExtendedRuntimeSession,
-                                didInvalidateWith reason: WKExtendedRuntimeSessionInvalidationReason,
-                                error: Error?) {
-        dprint("⌚ [SwingDetection] Extended runtime session invalidated: \(reason), error: \(String(describing: error))")
-        ClientEventLogger.log("extendedRuntime.invalidated", level: error == nil ? .lifecycle : .error, detail: [
-            "reason": .integer(reason.rawValue),
-            "error": error.map { ClientEventLogger.describe($0) } ?? .null
-        ])
-        extendedSession = nil
     }
 }

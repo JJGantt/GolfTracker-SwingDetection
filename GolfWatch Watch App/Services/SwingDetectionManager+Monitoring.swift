@@ -120,8 +120,6 @@ extension SwingDetectionManager {
             syncRawAccelHardwareState()
         }
 
-        startExtendedSession()
-
         // Use magnetic-north-anchored attitude so per-sample yaw is a real
         // compass bearing (in radians from magnetic north, Z = vertical).
         // Default `xArbitraryZVertical` produces yaw relative to whatever
@@ -155,8 +153,6 @@ extension SwingDetectionManager {
         isMonitoring = false
         stopPedometerMonitoring()
         motionManager.stopDeviceMotionUpdates()
-        extendedSession?.invalidate()
-        extendedSession = nil
         stopBatchedAccelIfUnneeded()
         if monitoringStartedWorkout {
             WorkoutManager.shared.endWorkout()
