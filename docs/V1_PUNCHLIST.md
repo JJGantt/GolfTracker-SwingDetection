@@ -921,3 +921,11 @@ Measured alongside:
   10-20 g acceleration spike. Putts peak at 1-3.6 rad/s; false alarms mostly at 1-10 rad/s and
   jerky, but several are as small and smooth as a putt. Two rows labelled false positive (09-07,
   10-25 Drive) have the exact full-swing shape, so they are real swings undone for another reason.
+- **Read as images** (rotation x/y/z, wrist acceleration x/y/z, 800 Hz vibration above 30 Hz), the
+  classes separate cleanly. A real putt: still, one smooth single-axis rotation hump (the
+  backstroke), a crossing through zero at the top, a smooth opposite swing, then a sharp
+  all-axis acceleration spike at impact with an 800 Hz burst at the same instant. Of 13 small
+  false alarms, 11 have none of that (no still setup, jittery multi-axis motion, no impact burst);
+  the other 2 (both 2026-09-07, Putt selected) are textbook putts, so real putts later undone. Of 5
+  putts kept as strokes on 2026-10-25, one (event `6234de0f`, hole 4's stroke 4) is jittery
+  motion with no impact spike, so it is not a putt and inflates that hole by one.
