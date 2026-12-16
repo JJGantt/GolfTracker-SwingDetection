@@ -91,9 +91,12 @@ The call gets:
 - **many reference plots**, labelled by what they really are (judged from the plot, not taken from
   `classification`), chosen from the archive of recorded strokes to cover the whole range of
   shapes, speeds and magnitudes, plus the non-strokes; prompt-cached so they cost little per call;
-- **the archive in numbers**: for every recorded stroke kind, the measured ranges (peak rotation,
-  impact strength, durations), so a shape at an unusual magnitude is compared against what real
-  strokes have done;
+- **the archive in numbers, as background only**: for every recorded stroke kind, the measured
+  ranges (peak rotation, impact strength, durations). **The shape decides; the numbers never do.**
+  A value outside the archive's ranges is never a reason to call something not a stroke: a shape
+  that looks like a stroke is a stroke at any magnitude, and finding the real strokes the numbers
+  (and the watch's numeric gates) would miss is the point of the reviewer. The ranges only help it
+  read a plot's scale;
 - context: club selected, hole, distance to the green polygon, steps since the last stroke, the
   detector's own classification (marked as the detector's).
 
@@ -103,6 +106,9 @@ the archive, reported to Jared with every disagreement shown as a plot:
 - every recorded real stroke not used as a reference (all shapes, clubs, speeds and magnitudes),
   to measure how often it calls a real stroke "not a stroke"; the point is that it is not too
   picky, and the target is that it never does;
+- the real strokes at the edges: the strongest and the weakest recorded (highest and lowest peak
+  rotation and impact, longest and shortest), which must all be accepted, to show it accepts a
+  stroke outside the archive's ranges by its shape;
 - the known non-strokes (undone detections, farmed false positives from Swing Test sessions), to
   measure what it catches;
 - the rows whose stored label is wrong (the 2026-09-07 putts stored as false positives), to check
