@@ -979,3 +979,22 @@ limit, so the gates are not what stops false alarms:
 
 Misses before the gates (no setup found, no peak, no pairing) leave no rejection row and are not
 in this table; only Missed It windows capture them.
+
+### Decided 2026-12-16 (Jared): two tiers — live stays strict, the model sees a looser net
+
+The live detector keeps today's gates unchanged: only what passes them becomes a stroke on the
+watch. A second, looser set of the same post-pairing gates decides what is SENT TO THE MODEL:
+
+- a detection that passes the live gates is uploaded as now, and the model can reject it (a false
+  positive: the stroke is removed);
+- a shape the live gates reject but the loose gates pass is uploaded right away as a candidate,
+  with its motion, and is NOT added as a stroke; the model can accept it (a missed stroke: the
+  stroke is added at the candidate's time and position).
+
+Starting loose limits, from the table above: `unifBaselineTVMax` 0.6, `unifContactMinExtrema` 2,
+`unifContactTVSumMin` 0.04, `unifBsToFsMin` 0.2, `unifExtremaSpreadMax` 0.9; `unifMaxReversals`
+unchanged. They are new `detector_config` keys (one per loosened gate, e.g. `review…`), not edits
+to the live ones. Today a rejection is uploaded only when a manual stroke claims it
+(`claimAllRejectionsSinceLastStroke`); the loose tier needs every rejection that passes the loose
+gates uploaded as it happens. This catches only misses that reached the gates (setup found,
+backswing and downswing paired); earlier misses still need the full-round motion upload.
