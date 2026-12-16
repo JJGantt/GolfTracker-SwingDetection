@@ -868,3 +868,31 @@ round from Play on the fixed build lands on the round's hole screen.
 
 **Created:** 2026-07-30
 **Last updated:** 2026-09-14
+
+# Part 7 — Stroke tracking, measured on the 2026-10-25 Wedgefield round (audit 2026-12-16)
+
+The last full round in the data (round `47de8d9a…`, 18 holes, 129 strokes). Detector thresholds
+are unchanged since 2026-08-31, so the gates judged that round as they would judge one today; the
+app code around them has changed since (Swift 6, wear normalisation, per-pass threshold
+snapshots, the split of `SwingDetectionManager`), and no `swing_events` row exists after that
+round, so the current build has not detected a real swing yet.
+
+What the data shows:
+
+- 169 detections: 37 replaced as practice swings (`not_a_stroke_reason = practice`), 2 undone by
+  hand (`false_positive`), 130 left as strokes.
+- 118 of 129 strokes sit within 10 s of an on-watch detection (`swing.fire.enter`); 11 do not
+  (holes 8, 9, 16, 17), which is the ceiling on strokes added by hand, i.e. missed swings. Only one
+  `false_negative_groups` row (`rejected_shapes`) was written.
+- Connectivity was poor: 1,028 "network connection was lost" and 161 timeouts from the SDK;
+  134 first raw-accel uploads failed and the 2.5 s late re-upload landed 156 times.
+
+Open defects it surfaced:
+
+- **D1 — Duplicate stroke numbers.** Hole 3 has two stroke 5s, hole 5 three stroke 3s, hole 9 two
+  stroke 6s. Likely the practice-replacement path (`deleteLastStroke` then `addStroke`) or a
+  manual add racing an auto-add; not yet traced. The hole's stroke COUNT is still right.
+- **D2 — Four detections the detector classified as putts were replaced as practice swings**,
+  although `shouldReplacePreviousStroke` exempts putts by `swingType`. Either the stored
+  `classification` and the in-memory `swingType` disagree, or the label came from another path.
+- **D3 — A hole 19 with one stroke** was created on an 18-hole course (an extra `addNextHole`).
