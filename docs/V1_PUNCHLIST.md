@@ -929,3 +929,21 @@ Measured alongside:
   the other 2 (both 2026-09-07, Putt selected) are textbook putts, so real putts later undone. Of 5
   putts kept as strokes on 2026-10-25, one (event `6234de0f`, hole 4's stroke 4) is jittery
   motion with no impact spike, so it is not a putt and inflates that hole by one.
+
+## Proposal (2026-12-16, not built): a model reviews every detection from its plot
+
+Decided by Jared: the watch keeps loose detection and decides live; each detection's plot
+(rotation x/y/z, wrist acceleration x/y/z, 800 Hz vibration) is judged by a model watching the
+database as uploads land, with labelled reference plots, and its verdict stands without Jared
+confirming each one. Verdicts say "stroke" or "not a stroke"; putt or full swing only when the
+shape makes it certain. The `classification` column is the detector's own verdict and
+`club_type` is the club selected on the watch: neither is ground truth.
+
+Sizing, from the vision docs: an image on Opus 5.5 is at most 2,576 px on its long edge and
+4,784 visual tokens (28 px patches), about $0.02 an image; up to 600 images a request (3,000 px
+cap per image above 20). The plots judged by eye ran at about 100 px per second of motion, and an
+impact spike lasts about 0.05 s, so one image holds about 1.5 minutes at that density. A whole
+4-5 hour round as continuous plots is about 180 images, about $3.50 in image input on Opus 5.5
+before reference examples and output. Continuous plots need the continuous motion stream, which
+the watch does not upload today (only 3 s detection slices and Missed It windows; it keeps 180 s
+in memory).
