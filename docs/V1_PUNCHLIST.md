@@ -947,3 +947,35 @@ impact spike lasts about 0.05 s, so one image holds about 1.5 minutes at that de
 before reference examples and output. Continuous plots need the continuous motion stream, which
 the watch does not upload today (only 3 s detection slices and Missed It windows; it keeps 180 s
 in memory).
+
+### Shape decided 2026-12-16 (Jared), still not built
+
+- Each uploaded detection goes to one model call (API, not a session) with the labelled reference
+  plots; no session is opened per stroke. Its verdict stands on its own. Only when it finds a
+  problem does a session start (one new session per problem found).
+- The whole round's motion is saved, so a later "go back through hole N and count the strokes"
+  audit can be asked of any session. The model does not watch the stream continuously; it reviews
+  detected strokes only.
+- Detection stays permissive, and may be loosened further where the archive shows real strokes
+  sit at a limit (below).
+
+Upload volume, measured from that round's files: a detection uploads ~70 KB of 100 Hz CSV plus
+~110 KB of 800 Hz CSV, the latter twice (first copy and the late re-upload), so ~290 KB each and
+~50 MB for 169 detections. Continuous 100 Hz motion is ~12 KB/s as CSV (~190 MB a round); as
+16-bit binary it is 3 KB/s (~50 MB a round before compression), about what is sent already.
+
+### Where real strokes sit against the gates (gate_report, 332 round detections; 157 rejections)
+
+Real strokes pile up against several limits, and the known false alarms sit well inside every
+limit, so the gates are not what stops false alarms:
+
+| gate | limit | real strokes | missed real strokes it rejected |
+|---|---|---|---|
+| `unifBaselineTVMax` (still before the swing) | 0.4 | max 0.37 | 2 full swings at 0.47, 0.55 |
+| `unifContactMinExtrema` / `unifContactTVSumMin` (impact) | 3 / 0.1 | min exactly 3 / 0.101 | 2 putts at 2 / 0.051 |
+| `unifBsToFsMin` (top to peak time) | 0.3 | min 0.301, 5th pct 0.31 | 21 rejections failed only this, at 0.04-0.29, unlabelled |
+| `unifExtremaSpreadMax` | 0.75 | max 0.749 | 1 rejection at 0.91, unlabelled |
+| `unifMaxReversals` | 5 | max 4 | 10 rejections at 5-15, 2 labelled noise |
+
+Misses before the gates (no setup found, no peak, no pairing) leave no rejection row and are not
+in this table; only Missed It windows capture them.
