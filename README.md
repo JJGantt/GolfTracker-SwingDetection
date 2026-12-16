@@ -32,7 +32,7 @@ Both apps communicate via **WatchConnectivity** framework for real-time data syn
 
 The app's rule logic (statistics, which copy of a synced row wins, the watch's motion buffer),
 compiled from the app's own source files as a plain Swift package; CI runs it on every push to
-`main`. `supabase/tests/holes_rls.sh` checks the course-hole access rules against the live project
+`main` that changes anything besides Markdown. `supabase/tests/holes_rls.sh` checks the course-hole access rules against the live project
 and needs the service-role key. `CLAUDE.md` § Tests has the full list.
 
 ## Algorithms

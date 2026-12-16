@@ -1,9 +1,13 @@
 name: tests
 
 on:
+  # A push that changes only Markdown has nothing for the suite to check, and every run waits on a
+  # hosted macOS runner, which GitHub sometimes cannot supply (the job then fails unstarted).
   push:
     branches: [main]
+    paths-ignore: ['**/*.md']
   pull_request:
+    paths-ignore: ['**/*.md']
 
 jobs:
   app-logic:
