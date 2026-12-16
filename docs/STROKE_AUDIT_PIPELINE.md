@@ -195,19 +195,19 @@ Truth is the stored label, replaced by the eye judgement wherever the two differ
 | set | right | wrong |
 |---|---|---|
 | real strokes at the edges (weakest putts at 0.6 rad/s, putts recorded with irons, strongest swings at 57 rad/s), each checked by eye | 28 / 28 | none |
-| kept detections, random across sizes | 118 / 118 | none (the 21 it rejected are all non-strokes by eye; 2 more are unclear) |
-| undone detections | 98 / 102 | 4 handling motions it kept as strokes (the safe direction); 1 unclear |
+| kept detections, random across sizes | 120 / 120 | none (the 21 it rejected are all non-strokes by eye) |
+| undone detections | 98 / 103 | 5 handling motions it kept as strokes (the safe direction) |
 | putts mislabelled as false positives | 3 / 3 | none |
 | practice-marked detections | reported only | 12 called strokes, 8 not (those 8 have no swing shape) |
 
 It never called a real stroke "not a stroke". Every error it made is the lenient kind the brief
 asks for.
 
-**Open for Jared:**
-- the three rows that are unclear by eye. `a87df08a` and `b17fb9e0` are smooth swings with no
-  impact anywhere, which the reviewer called practice swings and not strokes. The third is
-  `8312fe30`;
-- whether that rule is right: a full, smooth swing with no impact at all is judged not a stroke.
+**Jared's call on the unclear rows (2026-12-16):** none of the three look like real strokes to
+him; he leans false positive. So `a87df08a`, `b17fb9e0` and `8312fe30` are judged not strokes,
+which leaves the rule as it is: a smooth swing with no impact anywhere is not a stroke. With that,
+kept detections are 120 / 120 and undone detections 98 / 103 (`8312fe30` joins the four handling
+motions the reviewer kept, all on the lenient side).
 
 **Not built: the server that calls the reviewer for each upload and applies the verdict.** Its
 shape:
