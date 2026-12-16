@@ -290,6 +290,14 @@ The swing detection system (Watch only) uses CoreMotion at 100Hz. All timing use
 
 **GPS Power Modes (iOS/watchOS)**: `LocationManager.setGPSPowerMode` toggles `.full` (1m accuracy, 1m filter) and `.moderate` (10m / 10m). `ActiveRoundView.updateGPSForDistance()` drops to `.moderate` beyond `gpsModerateYards` (default 200 yd). **Selecting the putter forces `.full`** — the green is the densest cross-round overlap on the hole, i.e. the elevation pipeline's per-hole sync point. The radio is never fully stopped during a round because AutoAdvance needs GPS updates to detect walking off the green to the next tee. **First-tee sync hold**: `startPathRecording` coerces `.full` until the elevation calibration's first offset solve, the round's first hole being played through, or the hole having no history to sync against (all released by `ElevationReadout`, no time cap) — the first tee has no prior-green sync to lean on; later holes re-sync at each green. **Accuracy weighting**: every `PathSample` captures `horizontalAccuracyMeters` (uploaded as `round_altitude_readings.h_acc`, migration 00041); elevation calibration/fold-in weight samples by `ElevationFoldIn.accuracyFactor` — full weight ≤5 m, taper to zero at 10 m, excluded beyond, legacy nil rows at 0.5. **Battery telemetry**: `ClientEventLogger.logBattery` logs battery % on every hole change — on the watch, every write of the round's hole index, including `addNextHole` and `addHole` (both platforms, ALWAYS on — it passes `force: true` to bypass the logger toggle) so GPS-fidelity policy can be decided from per-hole burn data.
 
+## The stroke auditing pipeline
+
+"The stroke auditing pipeline" (stroke audits) is how a model checks the watch's strokes by
+looking at plots of the motion: live detection stays strict, a looser net sends candidates to a
+model that can remove false strokes and add missed ones, a manual stroke starts a session that
+finds the real swing, and the whole round's motion is saved for later audits.
+`docs/STROKE_AUDIT_PIPELINE.md` is the whole design and says which parts are built.
+
 ## Algorithms package
 
 Swing detection, swing direction and the elevation solver are not in this repo. They are in
