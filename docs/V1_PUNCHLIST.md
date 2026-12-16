@@ -887,12 +887,37 @@ What the data shows:
 - Connectivity was poor: 1,028 "network connection was lost" and 161 timeouts from the SDK;
   134 first raw-accel uploads failed and the 2.5 s late re-upload landed 156 times.
 
-Open defects it surfaced:
+Open defects it surfaced (traced 2026-12-16, none fixed yet):
 
-- **D1 — Duplicate stroke numbers.** Hole 3 has two stroke 5s, hole 5 three stroke 3s, hole 9 two
-  stroke 6s. Likely the practice-replacement path (`deleteLastStroke` then `addStroke`) or a
-  manual add racing an auto-add; not yet traced. The hole's stroke COUNT is still right.
-- **D2 — Four detections the detector classified as putts were replaced as practice swings**,
-  although `shouldReplacePreviousStroke` exempts putts by `swingType`. Either the stored
-  `classification` and the in-memory `swingType` disagree, or the label came from another path.
-- **D3 — A hole 19 with one stroke** was created on an 18-hole course (an extra `addNextHole`).
+- **D1 — Practice-replaced strokes come back on the server, which shows up as duplicate stroke
+  numbers.** Hole 3 has two stroke 5s, hole 5 three stroke 3s, hole 9 two stroke 6s: 4 extra
+  strokes in that round's stored score. Every case is a practice replacement (an auto-added
+  stroke deleted, and the new swing added with the same number, `nextStrokeNumber` = count + 1)
+  made while the watch was offline; the deleted stroke and its replacement reached the server in
+  the same second (all `created_at` 15:35:10 on hole 3, 15:51:59 on hole 5, 16:45:35 on hole 9).
+  33 replacements made with signal deleted cleanly. The write queue sends in order and never
+  drops a retried write, so the leading explanation is a request whose response was lost
+  (-1005 / -1001) landing server-side after the delete that followed it; the API logs that would
+  confirm it have expired. The same queue is in the current build, so it can still happen. A fix
+  has to make a deleted stroke id impossible to re-insert (a tombstone the insert checks).
+- **D2 — "Putts replaced as practice" are not putts on the green.** The putt exemption looks at
+  the NEW swing's type: a putt is never the swing that replaces. The four rows are earlier
+  motions the detector classed as putts (no location is involved) that a following full swing
+  replaced: on the tee or fairway with Drive, 5-Wood and 6-Iron selected (holes 1, 2, 14, likely
+  waggles or half practice swings, correctly replaced), and hole 10 with Lob selected, 37 s
+  before the next swing (possibly a real chip lost). Nothing exempts a putt from BEING replaced.
+- **D3 — Hole 19.** `AutoAdvanceMonitor.fireAddNext` adds a hole when you walk 10 yd off the last
+  green and no next hole exists; at a course whose holes are hand-placed (Wedgefield) the watch
+  does not know 18 is the last, so walking off 18 made hole 19, and a motion 3 minutes later
+  became its stroke. The finish-hole button (`isLastHole` → `addNextHole`) does the same.
+
+Measured alongside:
+
+- **Swing direction against where the ball went** (stroke heading vs bearing to the next stroke,
+  shots that moved more than 20 yd): 61 shots, median error 15°, 46 within 30°, 8 at 30-90°,
+  7 more than 90° off. A hard "not toward the hole" gate would reject about one real shot in nine.
+- **Shapes** (100 Hz rotation-rate magnitude, the detection window): a full swing is still, a slow
+  backswing hump (~4-5 rad/s), a near-zero pause at the top, then a 25-50 rad/s spike with a
+  10-20 g acceleration spike. Putts peak at 1-3.6 rad/s; false alarms mostly at 1-10 rad/s and
+  jerky, but several are as small and smooth as a putt. Two rows labelled false positive (09-07,
+  10-25 Drive) have the exact full-swing shape, so they are real swings undone for another reason.
