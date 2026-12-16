@@ -102,7 +102,7 @@ The suite is small on purpose (`~/CLAUDE.md`, "Tests: few"). Run before pushing:
 
 The four scripts run against the live project with throwaway users and courses (`supabase/tests/lib.sh` creates and removes them) and need the service-role key, from `$SUPABASE_SERVICE_ROLE_KEY` or the logged-in CLI.
 
-`Tests/AppLogic` is a plain Swift package whose `Sources/AppLogic/` holds **symlinks** to the app's own files, so the tests run the code the app ships, on a Mac, without the Xcode project or the private submodule. A file added there must import nothing beyond Foundation, CoreLocation, CryptoKit and SwiftData. GitHub Actions (`.github/workflows/tests.yml`) runs it on every push to main that changes anything besides Markdown; it cannot run the algorithms package (private) or the RLS script (needs the service key).
+`Tests/AppLogic` is a plain Swift package whose `Sources/AppLogic/` holds **symlinks** to the app's own files, so the tests run the code the app ships, on a Mac, without the Xcode project or the private submodule. A file added there must import nothing beyond Foundation, CoreLocation, CryptoKit and SwiftData. GitHub Actions (`.github/workflows/tests.yml`) runs it, on the Intel macOS image because the arm64 pool is often out of capacity, on every push to main that changes anything besides Markdown; it cannot run the algorithms package (private) or the RLS script (needs the service key).
 
 ### Opening in Xcode
 ```bash

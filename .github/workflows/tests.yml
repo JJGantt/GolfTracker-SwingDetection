@@ -13,8 +13,11 @@ jobs:
   app-logic:
     # The app's rule logic as a plain Swift package (Tests/AppLogic). It needs
     # neither the Xcode project nor the private algorithms submodule, so the
-    # checkout does not fetch submodules.
-    runs-on: macos-15
+    # checkout does not fetch submodules. It needs macOS (SwiftData, CoreLocation) but not Apple
+    # silicon, so it runs on the Intel image: GitHub's hosted arm64 macOS pool runs out of capacity
+    # for hours at a time, and a job it cannot place fails unstarted after 15 minutes.
+    # macos-15-intel is GitHub's last Intel image (supported to August 2027).
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
       - name: swift test
