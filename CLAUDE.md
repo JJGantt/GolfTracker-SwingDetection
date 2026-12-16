@@ -324,6 +324,7 @@ target (only) links the package's `StrokeSaverAlgorithms` library, and every fil
 | `DetectorParameters.install(_:)` → `InstallResult`, `.isLoaded`, `DetectorKey` | `DetectorConfig`, `SwingDetectionManager.processDeviceMotion` |
 | `DetectorParameters.snapshot()` → `DetectorThresholds`: one threshold set per gate check, passed to `windowEnd` and `evaluate` | `SwingDetectionManager+PostPairingGates` |
 | `AlgorithmLog.diagnosticSink`: the detector's diagnostic events, forwarded to `ClientEventLogger` at `.diagnostic` | installed in `SwingDetectionManager.unifiedDetector` |
+| `ReviewKey`, `ReviewLimits`, `ReviewParameters.install(_:)` / `.snapshot()`, `PostPairingGateResult.reviewFails(_:)` / `passesReview(_:)`: the stroke audit's review tier (`docs/STROKE_AUDIT_PIPELINE.md` part 2) | not yet called: the watch side of the review tier is unbuilt |
 | `resolve-hole-heights` edge function (HTTP, not Swift) | `ElevationFoldIn.requestGlobalResolve` |
 
 **Changing an algorithm** is a commit in the submodule, pushed to its own repo, followed by a commit

@@ -1,7 +1,18 @@
 # The stroke auditing pipeline
 
-**Status: designed 2026-12-16, not built.** This is the whole design as Jared decided it. When
-something here is built, change this file to say what is now true, part by part.
+**Status (2026-12-16):** designed; partly built. Built:
+- the D1-D3 fixes (D1 is live on the server; D2 and D3 arrive with the next build);
+- the review tier's package code (part 2), which the watch does not call yet;
+- the reviewer itself and its evaluation on the archive (part 3). The evaluation has been run and
+  passed, and the reviewer acts on no round yet.
+
+Not built:
+- the watch side of part 2;
+- the server that runs the reviewer on each upload and applies its verdicts (part 3);
+- parts 4 and 5.
+
+Each part below says where it stands. When something more is built, change this file to say what
+is now true, part by part.
 
 "The stroke auditing pipeline" (or "stroke audits") is what Jared means by this name in any
 session. It is how StrokeSaver gets a round's strokes right without him checking each one: the
@@ -68,6 +79,27 @@ The basis for each value is the gate-headroom table in `docs/V1_PUNCHLIST.md` Pa
 A candidate exists only when the detector reached the gates (setup found, backswing and
 downswing paired). A miss before that leaves no candidate; part 5 covers it.
 
+**Built so far: the package side**, in the algorithms repo's `ReviewLimits.swift`:
+- `ReviewKey`, the five `review…` keys;
+- `ReviewLimits`;
+- `PostPairingGateResult.reviewFails` / `passesReview`, which judge a shape from its own gate
+  report, so nothing is recomputed;
+- `ReviewParameters`, installed apart from the live thresholds. A config without the review keys
+  turns the tier off and never stops detection.
+
+The seed (`supabase/seed/detector_config.sql`) has the rows.
+
+**Not built yet:**
+- **The live `detector_config` rows.** They were held back on 2026-12-16 because Jared was playing
+  a round that day. Insert them with the package repo's `swing_detection/tune.py`, one key at a
+  time: `reviewContactTVSumMin 0.04`, `reviewContactMinExtrema 2`, `reviewExtremaSpreadMax 0.90`,
+  `reviewBaselineTVMax 0.60`, `reviewBsToFsMin 0.20`. A build without the watch side ignores them.
+- **The watch side:** `DetectorConfig` installing `ReviewParameters`, and `recordRejection`
+  uploading a candidate when `passesReview` holds.
+
+Candidates need `swing_events` to carry `kind`, `round_id`, `hole_number`, position and detection
+time, and it carries none of these today (planned migration 00062, under part 3).
+
 Today rejections are uploaded only when a manual stroke claims them
 (`claimAllRejectionsSinceLastStroke` → `false_negative_groups`); the review tier uploads every
 rejection that passes the review limits as it happens.
@@ -130,6 +162,64 @@ visible to him and can be questioned. A verdict that agrees with the watch start
 Image budget (Opus 5.5, from the vision docs): at most 2,576 px on the long edge and 4,784 visual
 tokens, about $0.02 an image. A three-second plot needs far less than that.
 
+**Built: the reviewer and its evaluation**, in the algorithms repo's `stroke_audit/`. That repo
+is private because the brief and references describe the detector's data.
+
+| file | what it is |
+|---|---|
+| `plot.py` | the three-panel plot, drawn from the two stored CSVs; nothing from the detector is drawn on it |
+| `brief.md` | the reviewer brief |
+| `references.json` | 30 reference plots (18 strokes, 12 not), each labelled by eye from its shape |
+| `archive_numbers.md` | the archive's ranges per size band, background only |
+| `review.py` | the call: `claude-opus-5-5`, adaptive thinking at effort high, and a JSON verdict (`motion`, `ball_struck`, `verdict`, `reasoning`) by structured output. The brief and references are prompt-cached (about 31k tokens, read at a tenth of the price) |
+| `archive.py`, `sheet.py` | fetch the archive's motion into `cache/` (gitignored); contact sheets for judging plots by eye |
+| `evaluate.py`, `judged.json` | the evaluation, and the eye judgement of every row where the reviewer disagreed with the stored label |
+
+To run it, set `ANTHROPIC_API_KEY`, then run `.venv/bin/python evaluate.py run` (it can be resumed)
+followed by `evaluate.py report`. A full run costs about $7 (2 cents a recording).
+
+The archive taught four things, and the brief now carries them:
+- **The 800 Hz recording is unreliable.** It is missing, or stops before impact, in about half the
+  rows, so an empty 800 Hz panel is no evidence.
+- **The watch's own vibration shows up.** When the watch detects, its buzz appears as narrow
+  2-4 g spikes after about 2.9 s.
+- **The club field is often wrong.** Full swings are recorded with the putter selected, and putts
+  with an iron.
+- **The archive's labels are unreliable in both directions.** By shape, 19 of 120 sampled kept
+  detections are not strokes, and 61 of 103 undone detections are full swings (practice swings,
+  mostly from before 00047).
+
+**Result of the evaluation, 2026-12-16.** It covered 274 recordings, none of them a reference.
+Truth is the stored label, replaced by the eye judgement wherever the two differ.
+
+| set | right | wrong |
+|---|---|---|
+| real strokes at the edges (weakest putts at 0.6 rad/s, putts recorded with irons, strongest swings at 57 rad/s), each checked by eye | 28 / 28 | none |
+| kept detections, random across sizes | 118 / 118 | none (the 21 it rejected are all non-strokes by eye; 2 more are unclear) |
+| undone detections | 98 / 102 | 4 handling motions it kept as strokes (the safe direction); 1 unclear |
+| putts mislabelled as false positives | 3 / 3 | none |
+| practice-marked detections | reported only | 12 called strokes, 8 not (those 8 have no swing shape) |
+
+It never called a real stroke "not a stroke". Every error it made is the lenient kind the brief
+asks for.
+
+**Open for Jared:**
+- the three rows that are unclear by eye. `a87df08a` and `b17fb9e0` are smooth swings with no
+  impact anywhere, which the reviewer called practice swings and not strokes. The third is
+  `8312fe30`;
+- whether that rule is right: a full, smooth swing with no impact at all is judged not a stroke.
+
+**Not built: the server that calls the reviewer for each upload and applies the verdict.** Its
+shape:
+- **Migration 00062.** `swing_events` gains `kind` (detection or candidate), `round_id`,
+  `hole_number`, position, `detected_at` and `steps_since_last`. `strokes` gains `swing_event_id`
+  and `origin` (detected, manual or audit). A new `stroke_reviews` table holds each verdict, its
+  reasoning and the action taken.
+- **A trigger on the row landing**, which calls the reviewer service on Fly through `pg_net`. A
+  fallback on the Mac or the Pi claims the row if Fly has not.
+- **Failures go to the ops responder.**
+- **Older rows are skipped:** anything recorded before the watch sends `round_id`.
+
 ### 4. A manual stroke starts a session that finds the real swing
 
 When Jared adds a stroke by hand, the watch missed one. That starts a **session** (visible in his
@@ -156,15 +246,17 @@ the per-hole battery rows (`battery.holeChange`) on the first round with it on, 
 
 ## Defects fixed alongside (traced in `docs/V1_PUNCHLIST.md` Part 7)
 
-- **D1**: a practice-replaced stroke deleted while offline came back on the server, which
-  showed up as duplicate stroke numbers and 4 extra strokes at Wedgefield. A deleted stroke id
-  must be impossible to re-insert.
-- **D2**: a putt can be replaced by the next full swing. The exemption covers only the new swing.
-- **D3**: walking off the last green of a course whose holes are hand-placed adds a hole 19.
+All three are fixed. How they were fixed is in `V1_PUNCHLIST.md` Part 7 and the app's `CLAUDE.md`.
+
+- **D1** (live): a deleted stroke's id can never be inserted again (migration 00061, tombstones).
+- **D2** (in the next build): a putt never replaces a practice swing, and is never replaced by one
+  (`StrokeRules.replacesPreviousAsPractice`).
+- **D3** (in the next build): no hole is added after the 18th (`StrokeRules.maxHoleNumber`).
 
 ## Doing this from a new session
 
-Read this file, then `docs/V1_PUNCHLIST.md` Part 7 for the measurements. The plotting code used
-to read the shapes lives in the algorithms repo's `swing_detection/` (`sb.py` downloads motion
-files; `shape_plot.py` is the 800 Hz contact plot). Motion files are in the `swing-motion`
+Read this file, then `docs/V1_PUNCHLIST.md` Part 7 for the measurements. The reviewer, its plot
+and the archive tools are in the algorithms repo's `stroke_audit/` (part 3 above). Run
+`.venv/bin/python archive.py fetch` there before anything else; `uv venv` with numpy, scipy,
+matplotlib and anthropic makes the venv. Motion files are in the `swing-motion`
 storage bucket: `<user>/<event>.csv` (100 Hz) and `<user>/<event>_raw.csv` (800 Hz).
