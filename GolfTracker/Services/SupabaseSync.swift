@@ -27,16 +27,9 @@ final class SupabaseSync: @unchecked Sendable {
 
     private let supabase = SupabaseManager.shared
 
-    /// Cross-platform user-id source. iOS uses AuthManager (which drives the
-    /// SIWA flow); watchOS uses WatchAuthSession (which mirrors the SDK
-    /// session forwarded from the iPhone).
-    private var currentUserId: String? {
-        #if os(watchOS)
-        return WatchAuthSession.shared.currentUserId
-        #else
-        return AuthManager.shared.currentUserId
-        #endif
-    }
+    /// Whose rows these are, signed in or not: a write made after a session
+    /// ended is queued like any other (`SupabaseManager.lastUserId`).
+    private var currentUserId: String? { SupabaseManager.lastUserId }
     private var currentAccessToken: String? {
         #if os(watchOS)
         return WatchAuthSession.shared.currentSession?.accessToken
@@ -59,6 +52,7 @@ final class SupabaseSync: @unchecked Sendable {
     private var retryTask: Task<Void, Never>?
     private var failedAttempts = 0
     private var saveFailureLogged = false
+    private var landedWrites = LandedWrites()
     private let monitor = NWPathMonitor()
 
     /// Set while a queued write is in flight, so `ForwardingSupabaseLogger`
@@ -78,6 +72,9 @@ final class SupabaseSync: @unchecked Sendable {
         monitor.start(queue: DispatchQueue(label: "SupabaseSync.path"))
         DispatchQueue.main.async { [weak self] in self?.pump() }
     }
+
+    /// Whether anything is still waiting to be sent.
+    var hasPendingWrites: Bool { queueLock.withLock { !queue.isEmpty } }
 
     /// Send what is queued now, whatever the backoff says. Called when the app
     /// comes to the front and when a session arrives.
@@ -238,6 +235,7 @@ final class SupabaseSync: @unchecked Sendable {
         delete(table: "courses", filterColumn: "id", filterValue: id.uuidString)
     }
 
+    /// A new round's row. Later changes go through `updateRound`.
     func upsertRound(_ round: Round) {
         guard let uid = currentUserId else { return }
         let body: [String: AnyCodableValue] = [
@@ -268,13 +266,23 @@ final class SupabaseSync: @unchecked Sendable {
         }
     }
 
-    /// Moving to another hole: the two columns that changed, not the round.
-    func updateCurrentHole(_ round: Round) {
-        var values: [String: AnyCodableValue] = [
-            "current_hole_number": .int(round.currentHoleNumber),
-            "updated_at": .string(iso(Date()))
-        ]
+    enum RoundField { case currentHole, completedHoles, ended, holeDetection }
+
+    /// A change to a round that is already up: the columns that changed and
+    /// the time of play, never the round. The whole row would carry this
+    /// device's copy of everything else, and put back what the other device
+    /// has since changed.
+    func updateRound(_ round: Round, _ fields: RoundField...) {
+        var values: [String: AnyCodableValue] = ["updated_at": .string(iso(Date()))]
         if let at = round.lastActivityAt { values["last_activity_at"] = .string(iso(at)) }
+        for field in fields {
+            switch field {
+            case .currentHole: values["current_hole_number"] = .int(round.currentHoleNumber)
+            case .completedHoles: values["completed_holes"] = .intArray(Array(round.completedHoles))
+            case .ended: values["ended_at"] = round.endedAt.map { .string(iso($0)) }
+            case .holeDetection: values["hole_detection_enabled"] = round.holeDetectionEnabled.map(AnyCodableValue.bool)
+            }
+        }
         update(table: "rounds", values: values, filterColumn: "id", filterValue: round.id.uuidString)
     }
 
@@ -329,6 +337,13 @@ final class SupabaseSync: @unchecked Sendable {
         return queue.contains {
             $0.table == table && $0.rowId?.caseInsensitiveCompare(target) == .orderedSame
         }
+    }
+
+    /// Whether an answer the server gave at `start` is older than what this
+    /// device has written to the row: still waiting, or landed since.
+    func hasWritten(table: String, id: UUID, since start: Date) -> Bool {
+        hasPendingWrite(table: table, id: id)
+            || queueLock.withLock { landedWrites.landed(table: table, id: id, since: start) }
     }
 
     private struct RoundHoleRow: Encodable {
@@ -655,7 +670,12 @@ final class SupabaseSync: @unchecked Sendable {
         nextAttempt = .distantPast
         retryTask?.cancel()
         retryTask = nil
-        if !queue.isEmpty { queue.removeFirst() }
+        if let head = queue.first {
+            if case .sent = outcome, let id = head.rowId.flatMap(UUID.init(uuidString:)) {
+                landedWrites.record(table: head.table, id: id)
+            }
+            queue.removeFirst()
+        }
         saveQueue(queue)
         return (!queue.isEmpty, failed, 0, queue.count, nil)
     }
@@ -674,6 +694,9 @@ final class SupabaseSync: @unchecked Sendable {
 
     private func send(_ op: QueuedOperation) async -> SendOutcome {
         guard currentAccessToken != nil else { return .retryLater(reason: "no session") }
+        do { try await supabase.requireSession() } catch {
+            return .retryLater(reason: "session: \(error)")
+        }
         let rejected = SendOutcome.rejected(code: "", reason: "malformed queued write")
         do {
             switch op.kind {
@@ -718,6 +741,8 @@ final class SupabaseSync: @unchecked Sendable {
             ClientEventLogger.log("supabaseSync.queue.loadFailed", detail: [
                 "bytes": .integer(data.count), "error": ClientEventLogger.describe(error)
             ])
+            // Set aside, since the next write saves over it.
+            try? data.write(to: queueURL.appendingPathExtension("unreadable"))
             return []
         }
     }

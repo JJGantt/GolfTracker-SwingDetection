@@ -184,6 +184,26 @@ final class WorkoutManager: NSObject, ObservableObject {
         }
     }
 
+    /// After a crash mid-round: take the session back and open the round, so
+    /// swings are detected again without anyone finding the app first. With no
+    /// round open there is nothing it is for.
+    func recoverWorkout() async {
+        do {
+            guard let recovered = try await healthStore.recoverActiveWorkoutSession() else { return }
+            let roundIsOpen = WatchDataStore.shared.currentRound != nil
+            ClientEventLogger.log("workout.recovered", detail: ["roundOpen": .bool(roundIsOpen)])
+            guard roundIsOpen, session == nil else { return recovered.end() }
+            recovered.delegate = self
+            session = recovered
+            sessionState = recovered.state
+            isWorkoutActive = true
+            refreshKeepAlive()
+            WatchDataStore.shared.reopenRound = true
+        } catch {
+            ClientEventLogger.log("workout.recover.failed", detail: ["error": ClientEventLogger.describe(error)])
+        }
+    }
+
     /// Ends the session and clears every flag before returning, so a
     /// `startWorkout()` on the very next line starts a new one. These used to
     /// clear on a later main-queue hop, and a start in between saw

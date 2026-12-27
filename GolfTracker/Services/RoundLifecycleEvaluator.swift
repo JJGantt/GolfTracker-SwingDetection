@@ -5,7 +5,8 @@ import CoreLocation
 ///
 /// Two conditions, either ends the round:
 ///   - `lastActivityAt` more than 1h ago (no strokes added, no hole nav)
-///   - User is >2km from every hole on the course (left the venue)
+///   - User is >2km from every hole on the course (left the venue), and the
+///     round has been quiet on both devices (`LeftCourseRule`)
 ///
 /// Compiled into both iOS and watchOS targets. The platform DataStores
 /// each run a 60s timer that calls this and routes a positive result into
@@ -53,8 +54,8 @@ enum RoundLifecycleEvaluator {
         return .keep
     }
 
-    /// True when `reason` is the inactivity decision — the one decision
-    /// that must be server-verified before acting (see below).
+    /// True when `reason` is the inactivity decision. Both decisions are
+    /// checked against the server before acting (see below).
     static func isInactivityReason(_ reason: String?) -> Bool {
         reason?.hasPrefix("inactive") == true
     }

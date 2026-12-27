@@ -40,14 +40,18 @@ extension ActiveRoundView {
             customAverages: store.customClubAverages,
             disabledClubs: disabled
         ) {
-            // Leave isAutoSelectingClub TRUE — the .onChange handler will
-            // observe and clear it. See `handleSelectedClubIndexChange` for
-            // the rationale. Synchronously clearing it here would cause the
-            // auto-selection to be misclassified as manual.
-            isAutoSelectingClub = true
-            selectedClubIndex = Double(predictedIndex)
-            updateSwingDetectorClub()
+            autoSelectClub(predictedIndex)
         }
+    }
+
+    /// Picks a club for the user. The flag stays set for the `.onChange`
+    /// handler to read and clear (`handleSelectedClubIndexChange`), so it is
+    /// set only when the club changes: with no change there is no handler run,
+    /// and the user's next crown turn would be taken for this pick.
+    func autoSelectClub(_ index: Int) {
+        if index != lastSettledClubIndex, Double(index) != selectedClubIndex { isAutoSelectingClub = true }
+        selectedClubIndex = Double(index)
+        updateSwingDetectorClub()
     }
 
     func updateSwingDetectorClub() {

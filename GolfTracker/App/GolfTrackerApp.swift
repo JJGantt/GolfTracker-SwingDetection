@@ -31,7 +31,7 @@ struct GolfTrackerApp: App {
     }()
 
     init() {
-        dprint("🚀🚀🚀 APP LAUNCHED - GolfTracker is starting! 🚀🚀🚀")
+        CrashReporter.shared.start()
     }
 
     var body: some Scene {
@@ -53,6 +53,8 @@ struct GolfTrackerApp: App {
                 .onChange(of: scenePhase) { _, phase in
                     // Catch up on rounds rows we may have missed while
                     // backgrounded — Realtime postgres-changes don't replay.
+                    CrashReporter.shared.setInFront(phase == .active)
+                    LocationManager.shared.setInFront(phase != .background)
                     if phase == .active {
                         // …and any older rounds another device added while
                         // this app was closed past the 8-hour window.
@@ -68,6 +70,7 @@ struct GolfTrackerApp: App {
                         store.drainWatchHoleDetectionQueue()
                         ClientEventLogger.flush()
                         SupabaseSync.shared.flush()
+                        LocationManager.shared.flushPathUploads()
                     }
                 }
         }

@@ -1,4 +1,5 @@
 import Foundation
+import os
 import StrokeSaverAlgorithms
 
 /// Detector thresholds, sourced from the `detector_config` table.
@@ -27,7 +28,10 @@ final class DetectorConfig: ObservableObject {
     static let shared = DetectorConfig()
 
     /// The set in force, as last installed. Empty until the first complete one.
-    @Published private(set) var values: [String: Double] = [:]
+    @Published private(set) var values: [String: Double] = [:] {
+        didSet { Self.mirror.withLock { [values] in $0 = values } }
+    }
+    private nonisolated static let mirror = OSAllocatedUnfairLock<[String: Double]>(initialState: [:])
 
     /// Whether a complete set of thresholds is in force. Detection is gated on
     /// this; there are no compiled thresholds to fall back on.
@@ -115,6 +119,7 @@ final class DetectorConfig: ObservableObject {
     /// Snapshot stamped onto every uploaded detection and rejection, so a row
     /// stays interpretable after the thresholds move. Without it, rows from
     /// either side of a change get pooled and compared as if they meant the
-    /// same thing.
-    var snapshot: [String: Double] { values }
+    /// same thing. Readable from the motion queues: it is taken when a swing is
+    /// detected, not when its upload goes.
+    nonisolated static var snapshot: [String: Double] { mirror.withLock { $0 } }
 }

@@ -18,11 +18,12 @@ extension DataStore {
             relAltMeters: LocationManager.shared.currentRelativeAltitudeMeters
         )
         rounds[roundIndex].strokes.append(stroke)
+        rounds[roundIndex].lastActivityAt = Date()
         saveRounds()
 
         // Mirror to Supabase (Realtime fans out to the other device)
         SupabaseSync.shared.upsertStroke(stroke, roundId: round.id)
-        SupabaseSync.shared.upsertRound(rounds[roundIndex])
+        SupabaseSync.shared.updateRound(rounds[roundIndex])
     }
 
     func updateStrokePosition(in round: Round, stroke: Stroke, newCoordinate: CLLocationCoordinate2D) {
@@ -39,37 +40,25 @@ extension DataStore {
     func deleteStroke(in round: Round, stroke: Stroke) {
         guard let roundIndex = rounds.firstIndex(where: { $0.id == round.id }) else { return }
 
-        // Remove the stroke
-        rounds[roundIndex].strokes.removeAll { $0.id == stroke.id }
-
-        // Renumber remaining strokes for the same hole
-        let holeNumber = stroke.holeNumber
-        for i in rounds[roundIndex].strokes.indices {
-            if rounds[roundIndex].strokes[i].holeNumber == holeNumber {
-                // Recalculate stroke number based on position in filtered array
-                let strokesForHole = rounds[roundIndex].strokes.filter { $0.holeNumber == holeNumber }
-                if let indexInHole = strokesForHole.firstIndex(where: { $0.id == rounds[roundIndex].strokes[i].id }) {
-                    rounds[roundIndex].strokes[i].strokeNumber = indexInHole + 1
-                }
-            }
-        }
-
+        let strokeId = stroke.id, holeNumber = stroke.holeNumber
+        let target = rounds[roundIndex]
+        target.strokes.removeAll { $0.id == strokeId }
+        // Taking it out of the round only unlinks it.
+        context?.delete(stroke)
+        let renumbered = Stroke.closeGaps(target.strokes.filter { $0.holeNumber == holeNumber })
+        target.lastActivityAt = Date()
         saveRounds()
-        SupabaseSync.shared.deleteStroke(id: stroke.id)
 
         // Mirror to Supabase (Realtime fans out to the other device).
-        // The surviving strokes on this hole were renumbered above.
-        for s in rounds[roundIndex].strokes where s.holeNumber == holeNumber {
-            SupabaseSync.shared.upsertStroke(s, roundId: round.id)
-        }
-        SupabaseSync.shared.upsertRound(rounds[roundIndex])
+        SupabaseSync.shared.deleteStroke(id: strokeId)
+        for s in renumbered { SupabaseSync.shared.upsertStroke(s, roundId: target.id) }
+        SupabaseSync.shared.updateRound(target)
     }
 
     func addPenaltyStroke(to round: Round, holeNumber: Int, coordinate: CLLocationCoordinate2D, clubId: UUID) {
         guard let roundIndex = rounds.firstIndex(where: { $0.id == round.id }) else { return }
 
-        let strokesForHole = rounds[roundIndex].strokes.filter { $0.holeNumber == holeNumber }
-        let strokeNumber = strokesForHole.count + 1
+        let strokeNumber = Stroke.nextStrokeNumber(in: rounds[roundIndex], holeNumber: holeNumber)
 
         let stroke = Stroke(
             holeNumber: holeNumber,
@@ -80,11 +69,12 @@ extension DataStore {
             relAltMeters: LocationManager.shared.currentRelativeAltitudeMeters
         )
         rounds[roundIndex].strokes.append(stroke)
+        rounds[roundIndex].lastActivityAt = Date()
         saveRounds()
 
         // Mirror to Supabase (Realtime fans out to the other device)
         SupabaseSync.shared.upsertStroke(stroke, roundId: round.id)
-        SupabaseSync.shared.upsertRound(rounds[roundIndex])
+        SupabaseSync.shared.updateRound(rounds[roundIndex])
     }
 
     func renumberStroke(in round: Round, stroke: Stroke, newNumber: Int) {
@@ -93,6 +83,8 @@ extension DataStore {
 
         let oldNumber = rounds[roundIndex].strokes[strokeIndex].strokeNumber
         let holeNumber = stroke.holeNumber
+        let count = rounds[roundIndex].strokes.filter { $0.holeNumber == holeNumber }.count
+        let newNumber = max(1, min(newNumber, count))
 
         // If the number didn't change, do nothing
         guard oldNumber != newNumber else { return }
@@ -133,14 +125,16 @@ extension DataStore {
         guard let roundIndex = rounds.firstIndex(where: { $0.id == round.id }) else { return }
 
         let removed = rounds[roundIndex].targets.filter { $0.holeNumber == holeNumber }
+        let removedIds = removed.map(\.id)
         rounds[roundIndex].targets.removeAll { $0.holeNumber == holeNumber }
+        removed.forEach { context?.delete($0) }
 
         let newTargets = coordinates.map { Target(holeNumber: holeNumber, coordinate: $0) }
         rounds[roundIndex].targets.append(contentsOf: newTargets)
         saveRounds()
 
-        for target in removed {
-            SupabaseSync.shared.deleteTarget(id: target.id)
+        for id in removedIds {
+            SupabaseSync.shared.deleteTarget(id: id)
         }
         for target in newTargets {
             SupabaseSync.shared.upsertTarget(target, roundId: round.id)

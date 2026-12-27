@@ -38,6 +38,30 @@ final class SupabaseManager: Sendable {
     var storage: SupabaseStorageClient { client.storage }
     var realtime: RealtimeClientV2 { client.realtimeV2 }
 
+    /// Throws unless there is a session whose token is good, refreshing it when
+    /// it has expired. Call before sending anything that must not go out signed
+    /// out: when a refresh fails the SDK sends the request anyway, under the
+    /// publishable key, and the server's refusal of that looks final (42501)
+    /// though the write is fine and only the token was not.
+    func requireSession() async throws { _ = try await auth.session }
+
+    private static let lastUserKey = "lastSignedInUserId"
+    /// The user signed in on this device, or the last one who was. A session
+    /// can end mid-round (a revoked token); what is recorded after that still
+    /// belongs to them, and waits in the queues until they are signed in.
+    static var lastUserId: String? {
+        #if os(watchOS)
+        let current = WatchAuthSession.shared.currentUserId
+        #else
+        let current = AuthManager.shared.currentUserId
+        #endif
+        guard let current else { return UserDefaults.standard.string(forKey: lastUserKey) }
+        if UserDefaults.standard.string(forKey: lastUserKey) != current {
+            UserDefaults.standard.set(current, forKey: lastUserKey)
+        }
+        return current
+    }
+
     /// Postgrest query builder for a table. e.g. `manager.from("rounds").select()`
     func from(_ table: String) -> PostgrestQueryBuilder { client.from(table) }
 }

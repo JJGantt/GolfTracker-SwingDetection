@@ -6,6 +6,8 @@ import StrokeSaverAlgorithms
 // rejected since the last stroke, and the Missed It lookback window.
 extension SwingDetectionManager {
 
+    private static let maxRejectionsHeld = 60
+
     /// How many rejections are waiting to be claimed, for the debug readouts.
     var pendingRejectionCount: Int {
         rejectionsLock.lock()
@@ -34,6 +36,11 @@ extension SwingDetectionManager {
         )
         rejectionsLock.lock()
         rejectedShapesSinceLastStroke.append(rejection)
+        // Each holds its motion (about 100 KB), and a long stretch with no
+        // stroke would otherwise collect them without end.
+        if rejectedShapesSinceLastStroke.count > Self.maxRejectionsHeld {
+            rejectedShapesSinceLastStroke.removeFirst()
+        }
         rejectionsLock.unlock()
     }
 

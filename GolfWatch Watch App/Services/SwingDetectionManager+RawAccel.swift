@@ -169,7 +169,7 @@ extension SwingDetectionManager {
             }
             phoneLog("[SwingDetection] CMBatchedSensorManager not supported — raw accel fallback @100Hz")
         } else {
-            phoneLog("[SwingDetection] ERROR: no raw accelerometer source available")
+            ClientEventLogger.log("rawAccel.noSource", level: .error)
         }
     }
 
@@ -229,6 +229,8 @@ extension SwingDetectionManager {
             self.raw800DownSince = nil
         }
     }
+
+    private static let restartsBeforeError = 4
 
     /// The stream was just (re)started. Silence is measured from here. It was
     /// measured from the last batch of whatever ran before, so every restart
@@ -290,6 +292,15 @@ extension SwingDetectionManager {
                 }
             }
             guard let restart else { return }
+            // About 15 s of failed restarts: putts are being judged without
+            // the stream they depend on.
+            if restart.attempt == Self.restartsBeforeError {
+                ClientEventLogger.log("rawAccel.stream.restart.failed", detail: [
+                    "attempts": .integer(restart.attempt),
+                    "silentSeconds": .double(silent),
+                    "canStart": .bool(canStartRawAccelNow)
+                ])
+            }
             ClientEventLogger.log("rawAccel.stream.restart", detail: [
                 "attempt": .integer(restart.attempt),
                 "silentSeconds": .double(silent),

@@ -14,6 +14,12 @@ enum StrokeRules {
         holeNumber < maxHoleNumber
     }
 
+    /// The number a hole added now gets: after the last hole placed on the course or in the round
+    /// being played, whichever is further on (one device's hole can be ahead of the other's course).
+    static func nextHoleNumber(courseHoles: [Int], placedRoundHoles: [Int]) -> Int {
+        ((courseHoles + placedRoundHoles).max() ?? 0) + 1
+    }
+
     /// Whether a new auto-added swing replaces the previous auto-added stroke as a practice swing.
     ///
     /// Both must hold: the player has not moved (within `radiusYards`, fewer than `stepThreshold`

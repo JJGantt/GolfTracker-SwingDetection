@@ -17,6 +17,9 @@ struct MultiplayerView: View {
     @State private var isLoading = false
     @State private var errorMessage: String?
     @State private var showHostConfirm = false
+    /// A button's request is with the server: the screen shows a spinner and
+    /// takes no second press until it answers.
+    @State private var isActing = false
 
     private var currentUserId: String? {
         #if os(watchOS)
@@ -82,11 +85,13 @@ struct MultiplayerView: View {
                 Section { Text(err).font(.caption).foregroundColor(.red) }
             }
         }
+        .disabled(isActing)
+        .overlay { if isActing { ProgressView() } }
         .navigationTitle("Multiplayer")
         .task { await reload() }
         .refreshable { await reload() }
         .alert("Host this round?", isPresented: $showHostConfirm) {
-            Button("Host") { Task { await host() } }
+            Button("Host") { act { await host() } }
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("Other players nearby will be able to request to join.")
@@ -103,13 +108,13 @@ struct MultiplayerView: View {
             }
             if iAmHost {
                 Button(role: .destructive) {
-                    Task { await endPlaygroup(pg) }
+                    act { await endPlaygroup(pg) }
                 } label: {
                     Label("End round", systemImage: "stop.circle")
                 }
             } else {
                 Button(role: .destructive) {
-                    Task { await leave(pg) }
+                    act { await leave(pg) }
                 } label: {
                     Label("Leave round", systemImage: "rectangle.portrait.and.arrow.right")
                 }
@@ -139,10 +144,10 @@ struct MultiplayerView: View {
             Text(profiles[req.requesterId]?.resolvedName ?? "Player")
                 .font(.body)
             Spacer()
-            Button("Accept") { Task { await accept(req) } }
+            Button("Accept") { act { await accept(req) } }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
-            Button("Decline", role: .destructive) { Task { await decline(req) } }
+            Button("Decline", role: .destructive) { act { await decline(req) } }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
         }
@@ -151,7 +156,7 @@ struct MultiplayerView: View {
     @ViewBuilder
     private func nearbyRow(_ pg: Playgroup) -> some View {
         Button {
-            Task { await requestJoin(pg) }
+            act { await requestJoin(pg) }
         } label: {
             VStack(alignment: .leading, spacing: 2) {
                 HStack {
@@ -231,6 +236,15 @@ struct MultiplayerView: View {
             self.errorMessage = nil
         } catch {
             self.errorMessage = "Couldn't load: \(error.localizedDescription)"
+        }
+    }
+
+    private func act(_ work: @escaping () async -> Void) {
+        guard !isActing else { return }
+        isActing = true
+        Task {
+            await work()
+            isActing = false
         }
     }
 

@@ -38,11 +38,12 @@ final class HistoricalFirstStrokeCache: @unchecked Sendable {
         let holeNumber: Int
     }
 
-    /// Pull every first-stroke (`stroke_number = 1`) for any round whose
-    /// `course_id` matches, across all users. PostgREST `select` with an
+    /// Pull every first stroke (`stroke_number = 1`) of the user's own
+    /// rounds at the course. PostgREST `select` with an
     /// embedded `rounds!inner` filter does the join in one query.
     func loadForCourse(courseId: UUID) async {
         let supabase = SupabaseManager.shared.client
+        guard let userId = SupabaseManager.lastUserId else { return }
 
         struct Row: Decodable {
             let hole_number: Int
@@ -57,12 +58,14 @@ final class HistoricalFirstStrokeCache: @unchecked Sendable {
             // oldest history rather than failing.
             var rows: [Row] = []
             var from = 0
+            try await SupabaseManager.shared.requireSession()
             while true {
                 let page: [Row] = try await supabase
                     .from("strokes")
                     .select("hole_number,latitude,longitude,rounds!inner(course_id)")
                     .eq("stroke_number", value: 1)
                     .eq("rounds.course_id", value: courseId.uuidString)
+                    .eq("rounds.user_id", value: userId)
                     .order("id", ascending: true)
                     .range(from: from, to: from + ElevationFoldIn.readPageSize - 1)
                     .execute()

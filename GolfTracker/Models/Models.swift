@@ -360,6 +360,7 @@ extension ModelContext {
                 if !round.holes.contains(where: { $0.id == copy.id }) { round.holes.append(copy) }
             }
         }
+        // Not saved, it runs again next launch.
         try? save()
         return Array(byRound.keys)
     }
@@ -377,6 +378,7 @@ extension ModelContext {
                 : round.currentHoleIndex + 1
             round.currentHoleIndex = 0
         }
+        // Not saved, it runs again next launch.
         try? save()
     }
 }
@@ -438,6 +440,19 @@ extension Stroke {
     /// Compute the next stroke number for a given hole within a round.
     static func nextStrokeNumber(in round: Round, holeNumber: Int) -> Int {
         round.strokes.filter { $0.holeNumber == holeNumber }.count + 1
+    }
+
+    /// Numbers these strokes, all of one hole, 1, 2, 3… in the order they were
+    /// played, and returns the ones whose number changed. `Round.strokes` has
+    /// no order of its own, so a position in it says nothing.
+    static func closeGaps(_ strokes: [Stroke]) -> [Stroke] {
+        let ordered = strokes.sorted { ($0.strokeNumber, $0.timestamp) < ($1.strokeNumber, $1.timestamp) }
+        var changed: [Stroke] = []
+        for (index, stroke) in ordered.enumerated() where stroke.strokeNumber != index + 1 {
+            stroke.strokeNumber = index + 1
+            changed.append(stroke)
+        }
+        return changed
     }
 }
 
@@ -701,7 +716,7 @@ struct AuthSession: Codable, Equatable {
 /// One row per auth.users.id, public-readable so the host's name shows in
 /// every nearby joiner's "Join Round" list.
 struct UserProfile: Codable, Hashable {
-    let userId: String
+    @UserID var userId: String
     var firstName: String?
     var displayName: String?
 
@@ -723,7 +738,7 @@ struct UserProfile: Codable, Hashable {
 /// new joiners; ended_at marks round completion.
 struct Playgroup: Codable, Hashable, Identifiable {
     let id: UUID
-    let hostId: String
+    @UserID var hostId: String
     let courseId: UUID?
     let courseName: String
     let startedAt: Date
@@ -731,8 +746,8 @@ struct Playgroup: Codable, Hashable, Identifiable {
     let endedAt: Date?
     let status: String
     let name: String?
-    /// Captured from the host's GPS at hostPlaygroup() time. Used to filter
-    /// the joiner's "Nearby" list — joiners only see groups within range.
+    /// Where the host stood at hostPlaygroup() time. Nil in the nearby list:
+    /// the server compares distances and does not hand out the position.
     let hostLat: Double?
     let hostLon: Double?
 
@@ -754,7 +769,7 @@ struct Playgroup: Codable, Hashable, Identifiable {
 
 struct PlaygroupMember: Codable, Hashable {
     let playgroupId: UUID
-    let userId: String
+    @UserID var userId: String
     let roundId: UUID?
     let color: String?
     let joinedAt: Date
@@ -773,7 +788,7 @@ struct PlaygroupMember: Codable, Hashable {
 struct PlaygroupJoinRequest: Codable, Hashable, Identifiable {
     let id: UUID
     let playgroupId: UUID
-    let requesterId: String
+    @UserID var requesterId: String
     let requestedAt: Date
     let status: String
     let respondedAt: Date?

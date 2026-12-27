@@ -10,7 +10,6 @@ struct ScorecardSheet: View {
 
     @State private var teeHoles: [Int: CachedCourseTeeHole]? = nil
     @State private var teeName: String? = nil
-    @State private var loaded = false
     @State private var players: [PlaygroupChannel.ScorecardPlayer] = []
 
     @ObservedObject private var playgroup = PlaygroupChannel.shared
@@ -39,11 +38,7 @@ struct ScorecardSheet: View {
     /// Solo tee data — used both for the solo layout and as the "self
     /// reference" tee column when the playgroup variant kicks in.
     private func loadSoloTee() async {
-        guard !loaded else { return }
-        guard let teeId = round.selectedTeeId else {
-            loaded = true
-            return
-        }
+        guard let teeId = round.selectedTeeId else { return }
         do {
             let holes = try await GolfCourseAPIService.shared.cachedHoles(forTeeId: teeId)
             let tees: [CachedCourseTee] = try await SupabaseManager.shared.from("course_tees")
@@ -58,12 +53,10 @@ struct ScorecardSheet: View {
             await MainActor.run {
                 self.teeHoles = byHole
                 self.teeName = name
-                self.loaded = true
             }
         } catch {
             dprint("[ScorecardSheet] tee data load failed: \(error.localizedDescription)")
             ClientEventLogger.log("scorecard.teeData.load.failed", detail: ["error": ClientEventLogger.describe(error)])
-            await MainActor.run { self.loaded = true }
         }
     }
 

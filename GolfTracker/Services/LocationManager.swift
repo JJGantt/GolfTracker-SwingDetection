@@ -53,9 +53,10 @@ final class LocationManager: NSObject, ObservableObject {
     /// point as the path-sample data — values are comparable to each other
     /// within one round. Returns nil while GPS test mode is on so the
     /// real wrist-height reading isn't attached to a stroke at a fake
-    /// location (poisons stroke-elevation analysis downstream).
+    /// location (poisons stroke-elevation analysis downstream), and after a
+    /// mid-round relaunch, when it no longer compares with earlier strokes'.
     var currentRelativeAltitudeMeters: Double? {
-        isTestModeEnabled ? nil : latestRelativeAltitudeMeters
+        isTestModeEnabled || recordingContext?.resumed == true ? nil : latestRelativeAltitudeMeters
     }
 
     @Published var location: CLLocation? {
@@ -115,21 +116,31 @@ final class LocationManager: NSObject, ObservableObject {
     private struct RecordingContext {
         let roundId: UUID
         let userId: String
-        let holeNumberProvider: () -> Int
+        let holeNumberProvider: @MainActor () -> Int?
+        /// Recording picked up again after the app was killed mid-round. The
+        /// altimeter counts from zero again, so these altitudes are not in the
+        /// frame of the round's earlier ones: they feed the live readout, which
+        /// solves its own offset, and are not stored.
+        let resumed: Bool
     }
     private var recordingContext: RecordingContext?
-    /// In-memory queue of altitude rows pending upload to
-    /// `round_altitude_readings`. Persisted to disk after every mutation
-    /// (see `pathQueueURL`) so a force-quit, crash, app exit, or
-    /// network outage doesn't drop captured samples. The on-disk JSON
-    /// is the durable source of truth; `pendingUploadRows` is the live
-    /// working copy. Loaded from disk on first round-start so any
-    /// rows from a prior aborted session get drained.
-    private var pendingUploadRows: [[String: Any]] = []
-    private lazy var pathQueueURL: URL = {
+    /// Path rows the server has not confirmed, on disk as well as here.
+    private lazy var pathQueue: PathUploadQueue = {
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir.appendingPathComponent("path_upload_queue.json")
+        let queue = PathUploadQueue(url: dir.appendingPathComponent("path_upload_queue.jsonl"),
+                                    legacyURL: dir.appendingPathComponent("path_upload_queue.json"))
+        // Once a launch: a full disk fails every sample.
+        var reported = false
+        queue.onFileFailure = { reason in
+            guard !reported else { return }
+            reported = true
+            ClientEventLogger.log("altitude.queue.saveFailed", detail: ["error": .string(String(reason.prefix(300)))])
+        }
+        if let failure = queue.loadFailure {
+            ClientEventLogger.log("altitude.queue.loadFailed", detail: ["error": .string(failure)])
+        }
+        return queue
     }()
     /// Per-flush row cap. Keeps each PostgREST `insert` payload small so
     /// it has a better shot at completing over a flaky cell connection.
@@ -146,8 +157,12 @@ final class LocationManager: NSObject, ObservableObject {
     private var pathFlushStartedAt: Date?
     private let pathFlushStaleSeconds: TimeInterval = 90
     private var uploadFlushTimer: Timer?
+    /// Attempts failed since a batch last landed (`WriteRetry.reportsStuck`).
+    private var pathFlushFailures = 0
 
     private func appendPathSample(_ loc: CLLocation) {
+        // The path is a round's. Between rounds it would only grow.
+        guard recordingContext != nil else { return }
         if let last = pathSamples.last {
             let prev = CLLocation(latitude: last.coordinate.latitude,
                                   longitude: last.coordinate.longitude)
@@ -189,41 +204,26 @@ final class LocationManager: NSObject, ObservableObject {
         // in-memory pathSamples array still updates so the breadcrumb UI
         // works during testing.
         if let ctx = recordingContext, !isTestModeEnabled {
-            let row: [String: Any] = [
-                "id": UUID().uuidString,
-                "round_id": ctx.roundId.uuidString,
-                "user_id": ctx.userId,
-                "hole_number": sample.holeNumber ?? ctx.holeNumberProvider(),
-                "lat": sample.coordinate.latitude,
-                "lon": sample.coordinate.longitude,
-                "rel_alt_meters": sample.relAltMeters ?? 0,
-                "sample_count": sample.sampleCount,
-                "h_acc": sample.horizontalAccuracyMeters as Any? ?? NSNull(),
-                "recorded_at": Self.iso(sample.timestamp)
-            ]
-            pendingUploadRows.append(row)
-            savePathQueue()
+            guard let hole = sample.holeNumber else { return }
+            // No barometer reading, or one from another frame: the position
+            // still draws the trail, and a count of zero keeps the altitude
+            // out of the height map.
+            let altitude = ctx.resumed ? nil : sample.relAltMeters
+            pathQueue.append(PathUploadRow(
+                id: UUID().uuidString,
+                round_id: ctx.roundId.uuidString,
+                user_id: ctx.userId,
+                hole_number: hole,
+                lat: sample.coordinate.latitude,
+                lon: sample.coordinate.longitude,
+                rel_alt_meters: altitude ?? 0,
+                sample_count: altitude == nil ? 0 : sample.sampleCount,
+                h_acc: sample.horizontalAccuracyMeters,
+                recorded_at: Self.iso(sample.timestamp)
+            ))
         }
     }
 
-    /// Write current `pendingUploadRows` to disk. Best-effort — a failed
-    /// write doesn't surface errors; the next mutation overwrites it.
-    private func savePathQueue() {
-        guard let data = try? JSONSerialization.data(withJSONObject: pendingUploadRows) else { return }
-        try? data.write(to: pathQueueURL, options: .atomic)
-    }
-
-    /// Restore queued rows from disk (called once at first round-start).
-    /// Lets a force-quit / crash / network outage during a prior round
-    /// drain on the next round's flush cycle instead of being lost.
-    private func loadPathQueueFromDisk() {
-        guard let data = try? Data(contentsOf: pathQueueURL),
-              let rows = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
-            return
-        }
-        // Prepend to anything already in memory — disk rows are older.
-        pendingUploadRows = rows + pendingUploadRows
-    }
     @Published var authorizationStatus: CLAuthorizationStatus = .notDetermined
     @Published var errorMessage: String?
     @Published var isTestModeEnabled: Bool = false
@@ -332,7 +332,29 @@ final class LocationManager: NSObject, ObservableObject {
         }
     }
 
+    /// Whether the app is on screen and whether a round is open. GPS runs only
+    /// while one of them is true (`GPSRule`): it is allowed in the background,
+    /// so nothing else ever turns it off.
+    private var inFront = false
+    private var roundIsOpen = false
+
+    func setInFront(_ value: Bool) {
+        inFront = value
+        applyGPSNeed()
+    }
+
+    func setRoundIsOpen(_ value: Bool) {
+        guard value != roundIsOpen else { return }
+        roundIsOpen = value
+        applyGPSNeed()
+    }
+
+    private func applyGPSNeed() {
+        if GPSRule.runs(inFront: inFront, roundIsOpen: roundIsOpen) { startTracking() } else { stopTracking() }
+    }
+
     func startTracking() {
+        guard GPSRule.runs(inFront: inFront, roundIsOpen: roundIsOpen) else { return }
         if isTestModeEnabled {
             location = forcedTestLocation
             heading = 0
@@ -484,6 +506,21 @@ final class LocationManager: NSObject, ObservableObject {
         }
     }
 
+    /// `location`, unless it is from a while ago: after a spell with GPS off
+    /// the last fix, and the first one Core Location hands back, can be from
+    /// somewhere else entirely. Anything that decides where the user is reads this.
+    var freshLocation: CLLocation? {
+        guard let location else { return nil }
+        return isTestModeEnabled || GPSRule.isFresh(age: -location.timestamp.timeIntervalSinceNow) ? location : nil
+    }
+
+    /// Asks for a new fix now; standing still, none comes on its own.
+    func requestFreshFix() {
+        guard !isTestModeEnabled else { return }
+        locationManager.stopUpdatingLocation()
+        startTracking()
+    }
+
     /// Get current location synchronously (uses last known location if available)
     func getCurrentLocation() -> CLLocation? {
         if isTestModeEnabled {
@@ -507,13 +544,16 @@ final class LocationManager: NSObject, ObservableObject {
     /// `holeNumberProvider` is invoked on each sample append — typically a
     /// closure that reads `currentRound.currentHole.number` from the
     /// platform DataStore.
+    /// Called through `RoundRecording`, which owns when a round is recorded.
     func startPathRecording(roundId: UUID,
                             userId: String,
-                            holeNumberProvider: @escaping () -> Int) {
+                            resumed: Bool,
+                            holeNumberProvider: @escaping @MainActor () -> Int?) {
         recordingContext = RecordingContext(
             roundId: roundId,
             userId: userId,
-            holeNumberProvider: holeNumberProvider
+            holeNumberProvider: holeNumberProvider,
+            resumed: resumed
         )
         pathSamples = []
         // First-tee sync hold: run full fidelity until the elevation
@@ -524,130 +564,97 @@ final class LocationManager: NSObject, ObservableObject {
         elevationSyncHoldActive = true
         teeHoldActive = true
         setGPSPowerMode(.full)
-        // Drain any rows left over from a prior aborted session before
-        // starting fresh — they belong to the previous round but the
-        // server doesn't care, the row payload carries its own round_id.
-        loadPathQueueFromDisk()
         startAltimeter()
         // Bulk-flush every 30s while the round is active. Final flush
         // happens in stopPathRecording.
         uploadFlushTimer?.invalidate()
         uploadFlushTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
             // Scheduled on the main run loop, so it fires on main.
-            MainActor.assumeIsolated { self?.flushPathUploads() }
+            MainActor.assumeIsolated {
+                self?.flushPathUploads()
+                RecordingVitals.save(inFront: CrashReporter.shared.inFront)
+            }
         }
+        RecordingVitals.save(inFront: CrashReporter.shared.inFront)
         dprint("[LocationManager] Path recording started for round \(roundId)")
         ClientEventLogger.log("altitude.recording.started", detail: [
             "roundId": .string(roundId.uuidString),
             "altimeterAvailable": .bool(CMAltimeter.isRelativeAltitudeAvailable()),
             "testMode": .bool(isTestModeEnabled),
-            "diskQueueCarryover": .integer(pendingUploadRows.count)
+            "resumed": .bool(resumed),
+            "diskQueueCarryover": .integer(pathQueue.rows.count)
         ])
     }
 
-    /// Stop capturing. Drains the pending queue (chunked, retrying on
-    /// network failure) before returning. Altimeter spins down once the
-    /// drain completes. In-memory `pathSamples` stays around until the
-    /// next round starts (UI may still want to render the trail
-    /// post-round).
-    ///
-    /// Async because the final drain can take a few seconds over flaky
-    /// cell — callers (DataStore.endRound, WatchDataStore.endRound) fire
-    /// it inside a Task so the UI doesn't block.
-    func stopPathRecording() async {
+    /// Stop capturing, at once: what is still queued goes with
+    /// `drainPathUploads`, and a round started meanwhile records normally.
+    /// `pathSamples` stays until the next round starts (the trail may still be
+    /// on screen).
+    func stopPathRecording() {
         guard recordingContext != nil else { return }
-        let totalSamples = pathSamples.count
-        let pendingAtStop = pendingUploadRows.count
-        // Stop the timer first — we don't want it firing concurrent
-        // flushes against the same queue while we're draining.
+        RecordingVitals.clear()
         uploadFlushTimer?.invalidate()
         uploadFlushTimer = nil
-        // Drain best-effort. Keep flushing until either the queue is
-        // empty or a flush fails (no point hammering when offline —
-        // the queue stays on disk and the next round picks it up).
-        var drainAttempts = 0
-        while !pendingUploadRows.isEmpty && drainAttempts < 40 {
-            drainAttempts += 1
-            let ok = await flushOneChunk()
-            if !ok { break }
-        }
         recordingContext = nil
         elevationSyncHoldActive = false
         teeHoldActive = false
         stopAltimeter()
-        dprint("[LocationManager] Path recording stopped")
         ClientEventLogger.log("altitude.recording.stopped", detail: [
-            "totalSamples": .integer(totalSamples),
-            "pendingFlushedAtStop": .integer(pendingAtStop),
-            "remainingOnDisk": .integer(pendingUploadRows.count)
+            "totalSamples": .integer(pathSamples.count),
+            "queued": .integer(pathQueue.rows.count)
         ])
     }
 
-    /// Kicked by the 30s timer. Fires one chunked flush and, if there's
-    /// still backlog AND the flush succeeded, schedules another so we
-    /// drain quickly when network returns instead of waiting another
-    /// 30s per chunk.
-    private func flushPathUploads() {
-        Task { [weak self] in
-            guard let self else { return }
-            let ok = await self.flushOneChunk()
-            // If we just succeeded and there's more queued, fire again
-            // immediately. Bounded by the queue size; no risk of
-            // hot-looping because each chunk takes a full HTTP RTT.
-            if ok && !self.pendingUploadRows.isEmpty {
-                _ = await self.flushOneChunk()
-            }
+    /// Send everything queued, stopping at the first batch that does not land.
+    func drainPathUploads() async {
+        var batches = 0
+        while !pathQueue.rows.isEmpty, batches < 40 {
+            batches += 1
+            guard await flushOneChunk() else { return }
         }
     }
 
-    /// Send up to `pathUploadChunkSize` rows in one PostgREST insert.
-    /// Returns true on success, false on any failure (network, auth,
-    /// payload). Failed rows are re-prepended to the queue and the
-    /// disk copy is rewritten to match.
-    @discardableResult
+    /// Whether the server is still missing part of the round's path.
+    func hasQueuedPath(roundId: UUID) -> Bool { pathQueue.holds(roundId: roundId.uuidString) }
+
+    /// Every 30 s while recording, and when the app comes to the front. A
+    /// second batch goes at once when there is a backlog.
+    func flushPathUploads() {
+        guard !pathQueue.rows.isEmpty else { return }
+        Task {
+            if await flushOneChunk(), !pathQueue.rows.isEmpty { _ = await flushOneChunk() }
+        }
+    }
+
+    /// Send up to `pathUploadChunkSize` rows of one round. True when they
+    /// landed (or another flush has the queue).
     private func flushOneChunk() async -> Bool {
-        // Take the chunk before the first suspension, so an appendPathSample
-        // or another flush that runs while this one awaits sees the queue
-        // without it (all of this is on the main actor).
         if pathFlushInFlight {
             // Reclaim a wedged flag: if the in-flight request hung past the
             // deadline (its await never resumed), assume it dead and take
-            // over. The upload is an ignore-duplicates upsert on client-side
-            // ids, so a zombie request that lands later is harmless.
-            if let started = pathFlushStartedAt,
-               Date().timeIntervalSince(started) > pathFlushStaleSeconds {
-                dprint("[LocationManager] Reclaiming wedged path flush (held \(Int(Date().timeIntervalSince(started)))s)")
-            } else {
-                return true // someone else has it
-            }
+            // over. The rows carry their own ids and are sent with
+            // ignore-duplicates, so one that lands later is harmless.
+            guard let started = pathFlushStartedAt,
+                  Date().timeIntervalSince(started) > pathFlushStaleSeconds else { return true }
         }
-        guard !pendingUploadRows.isEmpty else {
-            pathFlushInFlight = false
-            pathFlushStartedAt = nil
-            return true
-        }
+        let chunk = pathQueue.next(pathUploadChunkSize)
+        guard let roundId = chunk.first?.round_id else { return true }
         pathFlushInFlight = true
         pathFlushStartedAt = Date()
-        let chunkCount = min(pathUploadChunkSize, pendingUploadRows.count)
-        let chunk = Array(pendingUploadRows.prefix(chunkCount))
-        pendingUploadRows.removeFirst(chunkCount)
-        savePathQueue()
+        defer { pathFlushInFlight = false; pathFlushStartedAt = nil }
 
         do {
-            let json = try JSONSerialization.data(withJSONObject: chunk)
-            let anyJson = try JSONDecoder().decode(AnyJSON.self, from: json)
-            // Hard 30s cap on the request. URLSession's own timeout didn't
-            // save the 2026-07-05 round — the await simply never resumed —
-            // so race the upload against a deadline and treat a loss as a
-            // normal failure (requeue + retry next tick). Rows carry
-            // client-side UUIDs and go up as ignore-duplicates upserts, so
-            // a timed-out request that lands server-side anyway can't make
-            // the retry fail with a conflict.
+            // Hard 30 s cap: a request can hang with its await never resuming,
+            // which URLSession's own timeout does not end.
             try await withThrowingTaskGroup(of: Void.self) { group in
                 group.addTask {
-                    try await SupabaseManager.shared.from("round_altitude_readings")
-                        .upsert(anyJson, onConflict: "id", ignoreDuplicates: true)
-                        .execute()
+                    try await SupabaseManager.shared.requireSession()
+                    // Its transport failures are this queue's to report.
+                    try await SupabaseSync.$sendingQueuedWrite.withValue(true) {
+                        _ = try await SupabaseManager.shared.from("round_altitude_readings")
+                            .upsert(chunk, onConflict: "id", ignoreDuplicates: true)
+                            .execute()
+                    }
                 }
                 group.addTask {
                     try await Task.sleep(nanoseconds: 30_000_000_000)
@@ -656,29 +663,46 @@ final class LocationManager: NSObject, ObservableObject {
                 try await group.next()
                 group.cancelAll()
             }
-            dprint("[LocationManager] Uploaded \(chunk.count) altitude readings")
+            pathQueue.remove(Set(chunk.map(\.id)))
+            pathFlushFailures = 0
             ClientEventLogger.log("altitude.flush.ok", detail: [
                 "rowCount": .integer(chunk.count),
-                "remaining": .integer(pendingUploadRows.count)
+                "remaining": .integer(pathQueue.rows.count)
             ])
-            pathFlushInFlight = false; pathFlushStartedAt = nil
             return true
         } catch {
-            // Put the chunk back at the front and persist again so the
-            // next attempt picks it up. Disk copy now reflects the
-            // requeued state.
-            pendingUploadRows.insert(contentsOf: chunk, at: 0)
-            savePathQueue()
-            pathFlushInFlight = false
-            pathFlushStartedAt = nil
-            dprint("[LocationManager] Altitude upload failed (\(chunk.count) rows requeued): \(error)")
-            ClientEventLogger.log("altitude.flush.failed", detail: [
+            // The rows never left the queue. A round the server does not have
+            // is either on its way up or deleted.
+            if (error as? PostgrestError)?.code == "23503", await roundIsGone(roundId) {
+                let gone = Set(pathQueue.rows.filter { $0.round_id == roundId }.map(\.id))
+                pathQueue.remove(gone)
+                ClientEventLogger.log("altitude.flush.roundGone", detail: [
+                    "roundId": .string(roundId), "rowCount": .integer(gone.count)
+                ])
+                return true
+            }
+            if WriteRetry.isPermanent((error as? PostgrestError)?.code) { pathQueue.moveToBack(roundId: roundId) }
+            pathFlushFailures += 1
+            let detail: [String: AnyJSON] = [
                 "rowCount": .integer(chunk.count),
-                "remaining": .integer(pendingUploadRows.count),
-                "error": .string(String(describing: error).prefix(200).description)
-            ])
+                "remaining": .integer(pathQueue.rows.count),
+                "attempts": .integer(pathFlushFailures),
+                "error": ClientEventLogger.describe(error)
+            ]
+            ClientEventLogger.log("altitude.flush.retrying", detail: detail)
+            if WriteRetry.reportsStuck(attempt: pathFlushFailures) {
+                ClientEventLogger.log("altitude.flush.stuck", level: .error, detail: detail)
+            }
             return false
         }
+    }
+
+    /// Whether the server has no such round and none is on its way up.
+    private func roundIsGone(_ roundId: String) async -> Bool {
+        guard let id = UUID(uuidString: roundId), !SupabaseSync.shared.hasPendingWrite(table: "rounds", id: id) else { return false }
+        struct Row: Decodable { let id: UUID }
+        let found: [Row]? = try? await SupabaseManager.shared.from("rounds").select("id").eq("id", value: roundId).execute().value
+        return found?.isEmpty ?? false
     }
 
     private func startAltimeter() {
@@ -772,5 +796,10 @@ extension LocationManager: @preconcurrency CLLocationManagerDelegate {
             return
         }
         errorMessage = "Failed to get location: \(error.localizedDescription)"
+        // Unknown means Core Location is still trying; denied is the user's
+        // answer. Anything else is a round with no position.
+        let code = (error as? CLError)?.code
+        guard code != .locationUnknown, code != .denied else { return }
+        ClientEventLogger.log("location.update.failed", detail: ["error": .string("\(error)")])
     }
 }

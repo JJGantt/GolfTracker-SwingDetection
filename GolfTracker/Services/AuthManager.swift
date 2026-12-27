@@ -36,7 +36,10 @@ final class AuthManager: NSObject, ObservableObject, @unchecked Sendable {
             mirror.withLock { [session] in $0 = session }
             // Writes queued without a usable session go now rather than at
             // the end of their backoff.
-            if session != nil { SupabaseSync.shared.flush() }
+            if session != nil {
+                _ = SupabaseManager.lastUserId  // remembers it
+                SupabaseSync.shared.flush()
+            }
         }
     }
     @MainActor @Published private(set) var isSigningIn = false
@@ -94,10 +97,14 @@ final class AuthManager: NSObject, ObservableObject, @unchecked Sendable {
                         // sign-in for an app — any subsequent sign-in returns
                         // nil for fullName. Capture it now or lose it forever.
                         if let firstName = payload.firstName, !firstName.isEmpty {
-                            try? await PlaygroupService.shared.upsertMyProfile(
-                                firstName: firstName,
-                                displayName: nil
-                            )
+                            do {
+                                try await PlaygroupService.shared.upsertMyProfile(
+                                    firstName: firstName,
+                                    displayName: nil
+                                )
+                            } catch {
+                                ClientEventLogger.log("auth.profileName.save.failed", detail: ["error": ClientEventLogger.describe(error)])
+                            }
                         }
                     } catch {
                         await MainActor.run {
@@ -162,6 +169,9 @@ final class AuthManager: NSObject, ObservableObject, @unchecked Sendable {
                         // live-only — they don't replay). Idempotent.
                         // Then download any history this device lacks (a
                         // reinstall or new phone starts empty).
+                        // A first sign-in has no clubs yet; launch found no one
+                        // signed in to load or seed them for.
+                        Task { await DataStore.shared.reconcileClubsWithSupabase() }
                         Task {
                             await RealtimeSync.shared.reconcileRoundsWithSupabase()
                             await RealtimeSync.shared.syncMissingRoundsWithSupabase()

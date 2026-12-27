@@ -23,7 +23,7 @@ extension HolePlayView {
             greenCandidates: candidates
         )
         AddHoleOverlay(
-            holeCount: currentCourse.holes.count,
+            holeNumber: store.nextHoleNumber(for: currentCourse),
             hasGreenCandidates: !candidates.isEmpty,
             userLocation: locationManager.location,
             temporaryHolePosition: $temporaryHolePosition,

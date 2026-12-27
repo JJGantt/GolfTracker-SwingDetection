@@ -289,26 +289,6 @@ struct CourseDetailView: View {
     }
 }
 
-struct InfoBox: View {
-    let title: String
-    let value: String
-
-    var body: some View {
-        VStack(spacing: 4) {
-            Text(title)
-                .font(.caption)
-                .foregroundColor(.secondary)
-            Text(value)
-                .font(.title2)
-                .fontWeight(.bold)
-        }
-        .frame(maxWidth: .infinity)
-        .padding()
-        .background(Color.gray.opacity(0.1))
-        .cornerRadius(10)
-    }
-}
-
 struct EditCourseInfoView: View {
     @ObservedObject var store: DataStore
     let course: Course

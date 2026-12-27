@@ -121,8 +121,8 @@ extension WatchDataStore {
               round.courseId == courseId,
               round.holeDetectionEnabled != true else { return }
         round.holeDetectionEnabled = true
-        try? context?.save()
-        SupabaseSync.shared.upsertRound(round)
+        context?.saveOrReport()
+        SupabaseSync.shared.updateRound(round, .holeDetection)
         ClientEventLogger.log("blob.holeDetectionEnabled.healed", detail: [
             "roundId": .string(round.id.uuidString)
         ])
@@ -141,7 +141,7 @@ extension WatchDataStore {
     func fetchCanonicalHolePlacements(courseId: UUID) async -> [Int: (lat: Double, lon: Double, par: Int?)] {
         let myUserId = WatchAuthSession.shared.currentUserId.flatMap(UUID.init(uuidString:))
         let blobs = await fetchServerCachedBlobs(courseId: courseId)
-        let blobsById: [UUID: HoleDetectionBlob] = Dictionary(uniqueKeysWithValues: (blobs?.blobs ?? []).map { ($0.id, $0) })
+        let blobsById: [UUID: HoleDetectionBlob] = Dictionary((blobs?.blobs ?? []).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let picks: [PickRow]
         do {
             picks = try await SupabaseManager.shared
@@ -224,6 +224,9 @@ extension WatchDataStore {
     /// Fire-and-forget fetch of `courses.osm_polygons` for the given course
     /// id; on success, populates `osmCourseDataByCourse[courseId]`.
     func hydrateOsmDataForCourse(_ courseId: UUID) {
+        // Once a launch: every round row that arrives asks again, and a course
+        // OSM has never mapped would be fetched after every shot.
+        guard osmLookedUp.insert(courseId).inserted else { return }
         struct Row: Decodable { let osm_polygons: OSMCourseData? }
         ClientEventLogger.log("greenHydrate.start", detail: [
             "courseId": .string(courseId.uuidString)
@@ -249,6 +252,7 @@ extension WatchDataStore {
                     self?.osmCourseDataByCourse[courseId] = osm
                 }
             } catch {
+                self?.osmLookedUp.remove(courseId)
                 ClientEventLogger.log("greenHydrate.failed", detail: [
                     "error": .string("\(error)")
                 ])

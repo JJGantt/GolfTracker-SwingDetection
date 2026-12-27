@@ -35,7 +35,11 @@ final class WatchAuthSession: ObservableObject, @unchecked Sendable {
             mirror.withLock { [session] in $0 = session }
             // Writes queued without a usable session go now rather than at
             // the end of their backoff.
-            if session != nil { SupabaseSync.shared.flush() }
+            if session != nil {
+                _ = SupabaseManager.lastUserId  // remembers it
+                SupabaseSync.shared.flush()
+                SupabaseUploader.shared.flush()
+            }
         }
     }
 

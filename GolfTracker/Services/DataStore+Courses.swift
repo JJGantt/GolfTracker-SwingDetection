@@ -78,7 +78,7 @@ extension DataStore {
                 return hole
             }
             context.insert(course)
-            try? context.save()
+            context.saveOrReport()
             ClientEventLogger.log("blob.request.fetchCourse.inserted", detail: [
                 "courseId": .string(courseId.uuidString),
                 "name": .string(row.name)
@@ -154,7 +154,8 @@ extension DataStore {
 
     func addHole(to course: Course, coordinate: CLLocationCoordinate2D, par: Int? = nil, userLocation: CLLocationCoordinate2D? = nil) {
         guard let index = courses.firstIndex(where: { $0.id == course.id }) else { return }
-        let holeNumber = courses[index].holes.count + 1
+        let holeNumber = nextHoleNumber(for: courses[index])
+        guard StrokeRules.mayAddHole(after: holeNumber - 1) else { return }
         let hole = Hole(number: holeNumber, coordinate: coordinate, par: par)
         hole.ownerId = currentUserUUID
         courses[index].holes.append(hole)
@@ -169,20 +170,34 @@ extension DataStore {
         }
 
         // Update active round with new hole data and resync to Watch
-        updateActiveRoundHoles(for: course)
+        updateActiveRoundHoles(for: course, after: .add(holeNumber))
     }
+
+    /// The number the next hole added to this course gets.
+    func nextHoleNumber(for course: Course) -> Int {
+        let round = openRound(at: course)
+        return StrokeRules.nextHoleNumber(
+            courseHoles: course.holes.map(\.number),
+            placedRoundHoles: round?.holes.filter { $0.coordinate != nil }.map(\.number) ?? [])
+    }
+
+    private func openRound(at course: Course) -> Round? {
+        rounds.filter { $0.courseId == course.id && $0.endedAt == nil }.max { $0.date < $1.date }
+    }
+
+    private enum CourseEdit { case add(Int), move, renumber }
 
     /// Carries course hole edits into the round in progress at that course,
     /// matched by hole number. The round has its own `Hole`s, never the
-    /// course's, so this copies values and adds or removes the round's holes
-    /// to match. Finished rounds keep the holes they were played with.
-    private func updateActiveRoundHoles(for course: Course) {
-        guard let round = rounds.filter({ $0.courseId == course.id && $0.endedAt == nil })
-                .max(by: { $0.date < $1.date }),
+    /// course's, so this copies values and adds the holes the round lacks.
+    /// Only a delete or renumber takes a round's hole away: otherwise a hole
+    /// the course lacks here is one the watch added that hasn't arrived yet.
+    /// Finished rounds keep the holes they were played with.
+    private func updateActiveRoundHoles(for course: Course, after edit: CourseEdit) {
+        guard let round = openRound(at: course),
               let courseHoles = courses.first(where: { $0.id == course.id })?.holes.oneByNumber else { return }
 
         var unmatched = Dictionary(round.holes.map { ($0.number, $0) }, uniquingKeysWith: { first, _ in first })
-        var added: [Int] = []
         for courseHole in courseHoles {
             if let roundHole = unmatched.removeValue(forKey: courseHole.number) {
                 roundHole.latitude = courseHole.latitude
@@ -190,21 +205,26 @@ extension DataStore {
                 roundHole.par = courseHole.par
             } else {
                 round.holes.append(courseHole.roundCopy(roundId: round.id, teeId: round.selectedTeeId))
-                added.append(courseHole.number)
             }
         }
-        for extra in unmatched.values {
-            round.holes.removeAll { $0.id == extra.id }
-            context?.delete(extra)
-            SupabaseSync.shared.deleteRoundHole(id: extra.id)
+        switch edit {
+        case .add(let number):
+            round.currentHoleNumber = number
+        case .move:
+            break
+        case .renumber:
+            for extra in unmatched.values {
+                round.holes.removeAll { $0.id == extra.id }
+                context?.delete(extra)
+                SupabaseSync.shared.deleteRoundHole(id: extra.id)
+            }
+            if let last = round.holes.map(\.number).max() {
+                round.currentHoleNumber = min(round.currentHoleNumber, last)
+            }
         }
 
-        // If a new hole was added, point the round at it
-        if let newest = added.max() {
-            round.currentHoleNumber = newest
-        }
         saveRounds()
-        SupabaseSync.shared.upsertRound(round)
+        SupabaseSync.shared.updateRound(round, .currentHole)
         SupabaseSync.shared.upsertRoundHoles(round)
     }
 
@@ -233,7 +253,7 @@ extension DataStore {
             SupabaseSync.shared.upsertMyCourseHole(h, courseId: course.id)
         }
         SupabaseSync.shared.deleteMyCourseHole(courseId: course.id, number: lastNumber)
-        updateActiveRoundHoles(for: course)
+        updateActiveRoundHoles(for: course, after: .renumber)
     }
 
     func updateHole(_ hole: Hole, in course: Course, newCoordinate: CLLocationCoordinate2D, par: Int? = nil) {
@@ -248,7 +268,7 @@ extension DataStore {
         courses[courseIndex].holes[holeIndex].ownerId = currentUserUUID
         saveCourses()
         SupabaseSync.shared.upsertMyCourseHole(courses[courseIndex].holes[holeIndex], courseId: course.id)
-        updateActiveRoundHoles(for: course)
+        updateActiveRoundHoles(for: course, after: .move)
     }
 
     func renumberHole(_ hole: Hole, in course: Course, newNumber: Int) {
@@ -272,6 +292,6 @@ extension DataStore {
         for h in sorted {
             SupabaseSync.shared.upsertMyCourseHole(h, courseId: course.id)
         }
-        updateActiveRoundHoles(for: course)
+        updateActiveRoundHoles(for: course, after: .renumber)
     }
 }

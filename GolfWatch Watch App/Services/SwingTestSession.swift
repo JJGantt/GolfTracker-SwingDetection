@@ -62,7 +62,7 @@ final class SwingTestSession: ObservableObject {
     /// detections, three got marked, and two misfires were recorded as right.
     ///
     /// A stack instead, matching the round's undo button walking back through
-    /// `autoAddStack`. Each press pops the most recent, so consecutive false
+    /// auto-added strokes. Each press pops the most recent, so consecutive false
     /// positives can be cleared after the fact rather than only between them.
     private var unmarkedEventIds: [UUID] = []
     private var cancellables = Set<AnyCancellable>()
@@ -130,13 +130,13 @@ final class SwingTestSession: ObservableObject {
         // detection (manual mode holds the event pending for a popup that
         // does not exist here). Without an id there is nothing for the false-
         // positive button to flip.
+        detector.testModeActive = true
         savedAutoAdd = detector.autoAdd
         detector.autoAdd = true
 
         savedClubTypeName = detector.selectedClubTypeName
         detector.selectedClubTypeName = clubTypeName
 
-        detector.testModeActive = true
         SupabaseUploader.shared.currentTestSessionId = id
         SupabaseUploader.shared.createTestSession(id: id)
 

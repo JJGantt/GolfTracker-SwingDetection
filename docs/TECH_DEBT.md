@@ -76,28 +76,17 @@ Things we built deliberately but plan to revisit when justified. Not bugs — kn
 
 ## Swing-label integrity gaps (detector tuning)
 
-Three known holes in the labeling pipeline, left open deliberately while Swing Test
+Two known holes in the labeling pipeline, left open deliberately while Swing Test
 Mode generates clean data. Listed together because they all corrupt or starve the
 same training set.
 
-**1. `autoAddStack` is view state, so an undo can silently mislabel.**
-`ActiveRoundView.autoAddStack` is `@State` pairing each auto-added stroke with its
-`swing_events` id, and it is cleared on every hole change. `undoLastStroke` looks the
-stroke up there; a miss falls through to the "manual stroke" branch, which deletes
-the stroke but labels nothing. So if the view is torn down, or the undo crosses a
-hole boundary, a genuine false positive **stays `positive/low` forever** — recorded
-as a correct detection. The failure is silent and biases the positive class.
-*Fix:* persist the pairing (UserDefaults or the store) and stop clearing it on hole
-change. Hole-change clearing exists only because undo doesn't cross holes anyway,
-which is a UI constraint, not a reason to drop the labeling link.
-
-**2. `positive/low` is an unverified label.**
+**1. `positive/low` is an unverified label.**
 An auto-added stroke that is never undone means only "the detector fired and nobody
 objected", which includes detections the user never noticed. Nothing promotes a row
 to `positive/high`, so the positive class is largely unconfirmed. Swing Test Mode
 narrows this — the user is attending — but there is still no confirm gesture.
 
-**3. `false_negative_candidates` are never reviewed.**
+**2. `false_negative_candidates` are never reviewed.**
 Every candidate's `label` is NULL. Nothing sifts them into `'true_positive_match'` /
 `'noise'`, and there is no tooling to fetch and plot the per-candidate CSVs, so the
 groups accumulate without feeding anything.
@@ -106,3 +95,37 @@ groups accumulate without feeding anything.
 fix during round play, discarding the detection *and* its motion slice. Swing Test
 Mode is exempt. That makes any swing taken before the first fix on a round an
 invisible false negative — it logs `swing.fire.bail.noLocation` and nothing else.
+
+---
+
+## Controls have no response-time test
+
+The shared rule is that every control changes the screen within 100 ms of the press, proven by a
+test that presses it with the network stubbed never to answer. Nothing here does that: the logic the
+controls call is tested in `Tests/AppLogic`, the views are not. It needs a UI-test target per
+platform that launches with a seeded store (18 holes, a full round of strokes, a year of history) and
+an unreachable server. By reading, no control waits on the network: each writes to SwiftData, updates
+the published store and queues its server write (`SupabaseSync`). The two worth measuring first are
+recording a stroke on the watch late in an offline round (the whole write queue is re-saved on the
+calling thread) and opening Stats with a long history (`StatsEngine.compute` runs on the main thread).
+
+---
+
+## Server data that needs a decision
+
+- **All-zero altitudes in the height map.** Four rounds (ids starting `80780c52`, `7823aedb`,
+  `81995b02`, `a2f8a4ab`; 886 rows) were uploaded with every `rel_alt` zero by a watch that had no
+  barometer reading. Clients no longer send such rows as altitudes. The rows are still in
+  `round_altitude_readings`, so each re-solve reads those walks as flat ground.
+- **`client_events` has no retention.** 281,000 rows, 102 MB of the project's 140 MB (2026-12-27).
+- **`upsert_course_height_cells` trusts its caller.** Any signed-in user can merge any altitude into a
+  shared course's map until the next re-solve, which rebuilds the course from readings and drops it.
+
+---
+
+## The phone's blue aim button does nothing
+
+`HolePlayView.captureAimDirection` copies `LocationManager.heading`, which nothing sets: the compass
+publishes on `LocationManager.compass`, and only while a screen holds `beginCompass()`. A stroke's
+heading is meant to come from the swing or be empty, never the compass, so the button either goes or
+gets a different job. That is a design choice, so it is left as it is.

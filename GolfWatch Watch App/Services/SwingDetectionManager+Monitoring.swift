@@ -112,6 +112,9 @@ extension SwingDetectionManager {
                     WorkoutManager.shared.lastFailure =
                         "HealthKit workout access denied\(error.map { ": \($0.localizedDescription)" } ?? "")"
                 }
+                // Stopped while the permission answer was on its way: a
+                // workout started now would have nothing left to end it.
+                guard self.isMonitoring else { return }
                 WorkoutManager.shared.startWorkout()
                 self.phoneLog("[SwingDetection] requestAuthorization done (success=\(success)) — starting HKWorkoutSession")
             }
@@ -140,8 +143,12 @@ extension SwingDetectionManager {
     /// trap on the first sample delivered to `motionQueue`.
     private nonisolated func startDeviceMotionUpdates() {
         motionManager.startDeviceMotionUpdates(using: .xMagneticNorthZVertical, to: motionQueue) { [weak self] data, error in
-            guard let self = self, let data = data else { return }
-            self.processDeviceMotion(data)
+            guard let self else { return }
+            if let data { return self.processDeviceMotion(data) }
+            // No motion means no swings, and nothing else would say so.
+            ClientEventLogger.log("motion.deviceMotion.failed", detail: [
+                "error": error.map(ClientEventLogger.describe) ?? .string("no data")
+            ])
         }
     }
 

@@ -122,7 +122,9 @@ final class SwingDetectionManager: NSObject, ObservableObject, @unchecked Sendab
     // Auto-add: detected swings are automatically added as strokes
     @Published var autoAdd: Bool = true {
         didSet {
-            UserDefaults.standard.set(autoAdd, forKey: "autoAdd")
+            // Swing Test turns it on for itself; saving that would leave it on
+            // for rounds if the app died mid-session.
+            if !testModeActive { UserDefaults.standard.set(autoAdd, forKey: "autoAdd") }
             engineState.withLock { [autoAdd] in $0.autoAdd = autoAdd }
         }
     }

@@ -31,8 +31,6 @@ final class PlaygroupChannel: ObservableObject {
     @Published private(set) var activePlaygroupId: UUID?
     @Published private(set) var currentHoleNumber: Int = 1
 
-    /// userId of whoever just hit "push to talk", or nil. Set by inbound
-
     /// Master toggle for publishing your own GPS via presence. When `false`,
     /// you still receive others' presence — you just don't broadcast yours.
     /// Persisted in UserDefaults; flipped by Settings/Options UI.
@@ -58,7 +56,9 @@ final class PlaygroupChannel: ObservableObject {
     /// Long-lived task that drives the channel's persistent subscribe loop
     /// (retry/backoff/reconnect via RealtimeReconnect).
     private var subscribeLoopTask: Task<Void, Never>?
-    private var broadcastSubscriptions: [RealtimeSubscription] = []
+    /// The start or stop in progress. Each waits for the one before, so a
+    /// teardown never runs into the channel that replaces it.
+    private var lifecycle: Task<Void, Never>?
     private var currentUserId: String?
     /// Round ids we've already wired stroke postgres-changes for. Tracked
     /// so a mid-round joiner can be added without re-subscribing the whole
@@ -83,7 +83,8 @@ final class PlaygroupChannel: ObservableObject {
             Task { await PlaygroupService.shared.attachMyRound(playgroupId: playgroupId, roundId: roundId) }
         }
         if activePlaygroupId == playgroupId { return }
-        Task { await self.restart(playgroupId: playgroupId, currentHole: currentHole, userId: userId) }
+        activePlaygroupId = playgroupId
+        enqueue { await self.restart(playgroupId: playgroupId, currentHole: currentHole, userId: userId) }
     }
 
     /// Update the hole the user is currently playing — controls which strokes
@@ -95,17 +96,28 @@ final class PlaygroupChannel: ObservableObject {
     }
 
     func stop() {
-        Task { await self.teardown() }
+        activePlaygroupId = nil
+        enqueue { await self.teardown() }
     }
+
+    private func enqueue(_ step: @escaping @MainActor () async -> Void) {
+        let previous = lifecycle
+        lifecycle = Task {
+            await previous?.value
+            await step()
+        }
+    }
+
+    /// Lower case, the way the server's policy reads the id out of it.
+    static func topic(_ playgroupId: UUID) -> String { "playgroup:\(playgroupId.uuidString.lowercased())" }
 
     private func restart(playgroupId: UUID, currentHole: Int, userId: String) async {
         await teardown()
-        activePlaygroupId = playgroupId
+        // Stopped, or moved to another group, while this waited its turn.
+        guard activePlaygroupId == playgroupId else { return }
         currentHoleNumber = currentHole
         currentUserId = userId
 
-        // Pull the current member list once for color/round-id lookup. Realtime
-        // postgres-changes on playgroup_members would be a future optimization.
         do {
             members = try await PlaygroupService.shared.members(of: playgroupId)
         } catch {
@@ -114,7 +126,10 @@ final class PlaygroupChannel: ObservableObject {
             members = []
         }
 
-        let ch = supabase.realtime.channel("playgroup:\(playgroupId.uuidString)")
+        let ch = supabase.realtime.channel(Self.topic(playgroupId)) {
+            // Members only: the server refuses anyone else (migration 00062).
+            $0.isPrivate = true
+        }
         channel = ch
 
         // Presence — receive
@@ -135,9 +150,7 @@ final class PlaygroupChannel: ObservableObject {
         }
 
         // Live membership: when someone joins or leaves the playgroup
-        // mid-round, re-fetch members + wire up strokes for any new
-        // round_ids. Without this, late joiners would be invisible until
-        // the channel restarted (back out of round → re-enter).
+        // mid-round, re-fetch members.
         wireMembersChange(ch, playgroupId: playgroupId, userId: userId)
 
         // Persistent subscribe with retry/backoff via RealtimeReconnect.
@@ -163,14 +176,13 @@ final class PlaygroupChannel: ObservableObject {
         subscribeLoopTask = nil
         for s in subscriptions { s.cancel() }
         subscriptions.removeAll()
-        for s in broadcastSubscriptions { s.cancel() }
-        broadcastSubscriptions.removeAll()
         if let ch = channel {
             await ch.untrack()
-            await ch.unsubscribe()
+            // Not `unsubscribe`: the client keeps channels by topic and would
+            // hand this one back to the next start.
+            await supabase.realtime.removeChannel(ch)
         }
         channel = nil
-        activePlaygroupId = nil
         currentUserId = nil
         wiredRoundIds.removeAll()
         members = []
@@ -213,14 +225,16 @@ final class PlaygroupChannel: ObservableObject {
         // PresenceV2.state is the JSON object we tracked via channel.track().
         var snap: [String: MemberPresence] = presence
 
+        // Leaves first: a position update arrives as the old one leaving and
+        // the new one joining, in the same change.
+        for (_, p) in change.leaves {
+            if case let .string(uid) = p.state["user_id"] ?? .null {
+                snap.removeValue(forKey: uid.uppercased())
+            }
+        }
         for (_, p) in change.joins {
             if let mp = MemberPresence(dict: p.state) {
                 snap[mp.userId] = mp
-            }
-        }
-        for (_, p) in change.leaves {
-            if case let .string(uid) = p.state["user_id"] ?? .null {
-                snap.removeValue(forKey: uid)
             }
         }
         presence = snap
@@ -252,8 +266,7 @@ final class PlaygroupChannel: ObservableObject {
 
     /// Subscribe to playgroup_members postgres-changes for the active
     /// playgroup so mid-round joins/leaves get reflected immediately.
-    /// Triggers a member refetch + wires stroke subscriptions for any
-    /// newly-present round_ids.
+    /// Triggers a member refetch.
     private func wireMembersChange(_ ch: RealtimeChannelV2, playgroupId: UUID, userId: String) {
         let pgFilter: RealtimePostgresFilter = .eq("playgroup_id", value: playgroupId.uuidString)
         let inserts = ch.postgresChange(InsertAction.self, table: "playgroup_members", filter: pgFilter)
@@ -270,22 +283,21 @@ final class PlaygroupChannel: ObservableObject {
         })
     }
 
-    /// Refetch members + wire stroke subs for any newly-present round_ids.
+    /// Refetch members, reopening the channel when one has a new round.
     /// Removed members' stroke buckets get cleared from `otherStrokes`.
     private func refreshMembers(playgroupId: UUID, userId: String) async {
-        guard let ch = channel else { return }
+        guard activePlaygroupId == playgroupId else { return }
         do {
             let fresh = try await PlaygroupService.shared.members(of: playgroupId)
+            guard activePlaygroupId == playgroupId else { return }
             members = fresh
 
-            // Wire stroke subs for any new other-member round_ids.
-            for m in fresh where m.userId != userId {
-                if let roundId = m.roundId?.uuidString, !wiredRoundIds.contains(roundId) {
-                    wireStrokesForRound(ch, roundId: roundId)
-                    // Pull existing strokes for the new member's current hole
-                    // so they're visible immediately, not on next stroke.
-                    await refreshStrokesForMember(m)
-                }
+            // A channel's table subscriptions are fixed when it joins, so a
+            // round that appears later needs the channel opened again.
+            let rounds = Set(fresh.filter { $0.userId != userId }.compactMap { $0.roundId?.uuidString })
+            if !rounds.isSubset(of: wiredRoundIds) {
+                enqueue { await self.restart(playgroupId: playgroupId, currentHole: self.currentHoleNumber, userId: userId) }
+                return
             }
 
             // Drop stroke caches for users who are no longer members.
@@ -299,23 +311,6 @@ final class PlaygroupChannel: ObservableObject {
         }
     }
 
-    private func refreshStrokesForMember(_ m: PlaygroupMember) async {
-        guard let roundId = m.roundId else { return }
-        do {
-            let rows: [RemoteStroke] = try await supabase.from("strokes")
-                .select()
-                .eq("round_id", value: roundId)
-                .eq("hole_number", value: currentHoleNumber)
-                .order("stroke_number")
-                .execute()
-                .value
-            otherStrokes[m.userId] = rows
-        } catch {
-            dprint("📡 [PlaygroupChannel] stroke refresh for \(m.userId.prefix(8))… failed: \(error.localizedDescription)")
-            ClientEventLogger.log("playgroup.strokes.refresh.failed", detail: ["error": ClientEventLogger.describe(error)])
-        }
-    }
-
     private func wireStrokesForRound(_ ch: RealtimeChannelV2, roundId: String) {
         wiredRoundIds.insert(roundId)
         let pgFilter: RealtimePostgresFilter = .eq("round_id", value: roundId)
@@ -323,39 +318,32 @@ final class PlaygroupChannel: ObservableObject {
         let updates = ch.postgresChange(UpdateAction.self, table: "strokes", filter: pgFilter)
         let deletes = ch.postgresChange(DeleteAction.self, table: "strokes", filter: pgFilter)
         subscriptions.append(Task { [weak self] in
-            for await action in inserts { await self?.applyStrokeChange(.insert, record: action.record) }
+            for await action in inserts { self?.applyStrokeChange(action.record) }
         })
         subscriptions.append(Task { [weak self] in
-            for await action in updates { await self?.applyStrokeChange(.update, record: action.record) }
+            for await action in updates { self?.applyStrokeChange(action.record) }
         })
         subscriptions.append(Task { [weak self] in
-            for await action in deletes { await self?.applyStrokeChange(.delete, record: action.oldRecord) }
+            for await action in deletes { self?.applyStrokeDelete(action.oldRecord) }
         })
     }
 
-    private enum StrokeChangeKind { case insert, update, delete }
+    /// A delete carries the row's id and nothing else.
+    private func applyStrokeDelete(_ record: [String: AnyJSON]) {
+        guard case let .string(text)? = record["id"], let id = UUID(uuidString: text) else { return }
+        for (owner, strokes) in otherStrokes where strokes.contains(where: { $0.id == id }) {
+            otherStrokes[owner] = strokes.filter { $0.id != id }
+        }
+    }
 
-    private func applyStrokeChange(_ kind: StrokeChangeKind, record: [String: AnyJSON]) async {
+    private func applyStrokeChange(_ record: [String: AnyJSON]) {
         guard let stroke = RemoteStroke(record: record) else { return }
-        // Ignore strokes from holes we're not currently displaying; cheaper
-        // than re-rendering for nothing.
-        guard stroke.holeNumber == currentHoleNumber else { return }
         // Find which member owns this stroke. members[].roundId is our key.
         guard let owner = members.first(where: { $0.roundId == stroke.roundId })?.userId else { return }
-
-        var bucket = otherStrokes[owner] ?? []
-        switch kind {
-        case .insert, .update:
-            if let idx = bucket.firstIndex(where: { $0.id == stroke.id }) {
-                bucket[idx] = stroke
-            } else {
-                bucket.append(stroke)
-            }
-            bucket.sort { $0.strokeNumber < $1.strokeNumber }
-        case .delete:
-            bucket.removeAll { $0.id == stroke.id }
-        }
-        otherStrokes[owner] = bucket
+        var bucket = (otherStrokes[owner] ?? []).filter { $0.id != stroke.id }
+        // Only the hole on screen is kept.
+        if stroke.holeNumber == currentHoleNumber { bucket.append(stroke) }
+        otherStrokes[owner] = bucket.sorted { $0.strokeNumber < $1.strokeNumber }
     }
 
     // MARK: - Scorecard data (multiplayer)
@@ -423,8 +411,8 @@ final class PlaygroupChannel: ObservableObject {
 
         // Stable order: host first (palette[0]), then by displayName for joiners.
         players.sort { lhs, rhs in
-            if lhs.colorHex == PlaygroupService.playerPalette[0] { return true }
-            if rhs.colorHex == PlaygroupService.playerPalette[0] { return false }
+            let host = PlaygroupService.playerPalette[0]
+            if (lhs.colorHex == host) != (rhs.colorHex == host) { return lhs.colorHex == host }
             return lhs.displayName < rhs.displayName
         }
         return players
@@ -497,6 +485,11 @@ final class PlaygroupChannel: ObservableObject {
         }
     }
 
+    /// Whether the round is another member's, by the member list on hand.
+    func isAnotherPlayersRound(_ roundId: UUID) -> Bool {
+        members.contains { $0.roundId == roundId && $0.userId != currentUserId }
+    }
+
     // MARK: - Color lookup
 
     func color(for userId: String) -> String {
@@ -542,7 +535,8 @@ extension PlaygroupChannel.ScorecardPlayer {
                 for h in holes { map[h.holeNumber] = h }
                 teeHoles = map
             } catch {
-                // Fall through with nil tee data — scorecard handles that.
+                // The card renders without the tee columns.
+                ClientEventLogger.log("playgroup.scorecard.tee.failed", detail: ["error": ClientEventLogger.describe(error)])
             }
         }
 
@@ -576,7 +570,7 @@ struct MemberPresence: Equatable {
             case let .double(lat)? = dict["lat"],
             case let .double(lon)? = dict["lon"]
         else { return nil }
-        self.userId = userId
+        self.userId = userId.uppercased()
         self.lat = lat
         self.lon = lon
         if case let .double(ts)? = dict["ts"] {

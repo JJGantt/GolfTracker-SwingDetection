@@ -23,7 +23,7 @@ import WatchKit
 ///      is itself the strong signal. Only when `osm.tier == .full`.
 ///   C. **Near a historical first-stroke**: user within
 ///      `historicalShotThresholdYards` (default 10) of any prior round's
-///      first-stroke location for the next hole, across all users at
+///      first-stroke location of the user's own for the next hole at
 ///      this course. No putt gate — same reasoning as B.
 ///
 /// All distances in yards. Thresholds tunable via the dev menu.
@@ -52,9 +52,8 @@ final class AutoAdvanceMonitor: ObservableObject {
         let v = UserDefaults.standard.double(forKey: Self.teeBoxThresholdYardsKey)
         return v > 0 ? v : 10
     }
-    /// Yards from any historical first-stroke for the next hole that
-    /// counts as "playing that hole now." Cross-user, cross-round —
-    /// any prior round's first-stroke at this course is fair game.
+    /// Yards from any first stroke the user has hit on the next hole that
+    /// counts as "playing that hole now."
     static let historicalShotThresholdYardsKey = "autoAdvanceHistoricalShotThresholdYards"
     var historicalShotThresholdYards: Double {
         let v = UserDefaults.standard.double(forKey: Self.historicalShotThresholdYardsKey)
@@ -153,8 +152,8 @@ final class AutoAdvanceMonitor: ObservableObject {
         }
 
         // === Trigger C: near a historical first-stroke for next hole ===
-        // Cross-user, cross-round. If anyone has ever teed off here for
-        // hole N+1 and the user is now standing there, advance.
+        // If the user has teed off here for hole N+1 before and is standing
+        // there now, advance.
         if let next = nextHole {
             let cache = HistoricalFirstStrokeCache.shared
             let shots = cache.firstStrokes(forCourseId: round.courseId, holeNumber: next.number)

@@ -132,6 +132,7 @@ final class RealtimeSync {
         guard let userId = resolvedUserId() else { return }
         let cutoff = Date().addingTimeInterval(-Self.reconcileWindowSeconds)
         let cutoffISO = Self.isoFormatter.string(from: cutoff)
+        let start = Date()
         do {
             // Pull rounds first so child upserts can link via parent.
             let roundRows: [AnyJSON] = try await supabase
@@ -165,41 +166,16 @@ final class RealtimeSync {
             if roundIds.isEmpty {
                 holeRows = []; strokeRows = []; targetRows = []; courseRows = []; courseHoleRows = []
             } else {
-                holeRows = try await supabase
-                    .from("round_holes")
-                    .select()
-                    .in("round_id", values: roundIds)
-                    .execute()
-                    .value
-                strokeRows = try await supabase
-                    .from("strokes")
-                    .select()
-                    .in("round_id", values: roundIds)
-                    .execute()
-                    .value
-                targetRows = try await supabase
-                    .from("targets")
-                    .select()
-                    .in("round_id", values: roundIds)
-                    .execute()
-                    .value
-                courseRows = (try? await supabase
-                    .from("courses")
-                    .select()
-                    .in("id", values: courseIds)
-                    .execute()
-                    .value) ?? []
-                courseHoleRows = (try? await supabase
-                    .from("holes")
-                    .select()
-                    .in("course_id", values: courseIds)
-                    .execute()
-                    .value) ?? []
+                holeRows = try await pagedSelect("round_holes") { $0.in("round_id", values: roundIds) }
+                strokeRows = try await pagedSelect("strokes") { $0.in("round_id", values: roundIds) }
+                targetRows = try await pagedSelect("targets") { $0.in("round_id", values: roundIds) }
+                courseRows = try await pagedSelect("courses") { $0.in("id", values: courseIds) }
+                courseHoleRows = try await pagedSelect("holes") { $0.in("course_id", values: courseIds) }
             }
 
             applyFetched(courses: courseRows, courseHoles: courseHoleRows, rounds: roundRows,
-                         roundHoles: holeRows, strokes: strokeRows, targets: targetRows)
-            removeLocalRowsMissingFromServer(roundIds: roundIds, roundHoles: holeRows,
+                         roundHoles: holeRows, strokes: strokeRows, targets: targetRows, asOf: start)
+            removeLocalRowsMissingFromServer(asOf: start, roundIds: roundIds, roundHoles: holeRows,
                                              strokes: strokeRows, targets: targetRows)
             ClientEventLogger.log("realtime.reconcile.ok", detail: [
                 "rounds": .integer(roundRows.count)
@@ -238,6 +214,7 @@ final class RealtimeSync {
 
     private func performHistorySync() async {
         guard let userId = resolvedUserId() else { return }
+        let start = Date()
         do {
             let serverIds = try await pagedSelect("rounds", columns: "id") {
                 $0.eq("user_id", value: userId)
@@ -251,11 +228,12 @@ final class RealtimeSync {
             // Short `in (...)` lists per batch; pagedSelect pages each result,
             // since PostgREST caps a response at 1000 rows and a single round
             // carries ~90 strokes.
-            for start in stride(from: 0, to: missing.count, by: 50) {
-                let ids = Array(missing[start..<min(start + 50, missing.count)])
+            for first in stride(from: 0, to: missing.count, by: 50) {
+                let ids = Array(missing[first..<min(first + 50, missing.count)])
                 let rounds = try await pagedSelect("rounds") { $0.in("id", values: ids) }
                 let roundHoles = try await pagedSelect("round_holes") { $0.in("round_id", values: ids) }
                 let strokes = try await pagedSelect("strokes") { $0.in("round_id", values: ids) }
+                let targets = try await pagedSelect("targets") { $0.in("round_id", values: ids) }
                 let courseIds = Array(Set(rounds.compactMap { $0.objectValue?["course_id"]?.stringValue }))
                 var courses: [AnyJSON] = []
                 var courseHoles: [AnyJSON] = []
@@ -264,7 +242,7 @@ final class RealtimeSync {
                     courseHoles = try await pagedSelect("holes") { $0.in("course_id", values: courseIds) }
                 }
                 applyFetched(courses: courses, courseHoles: courseHoles, rounds: rounds,
-                             roundHoles: roundHoles, strokes: strokes)
+                             roundHoles: roundHoles, strokes: strokes, targets: targets, asOf: start)
             }
             #if os(iOS)
             // Stats are cached and only rebuilt on a round-count change at
@@ -302,15 +280,15 @@ final class RealtimeSync {
     /// holes that link to them), save once, and refresh the platform store's
     /// published arrays. Shared by the 8-hour catch-up and the history download.
     private func applyFetched(courses: [AnyJSON], courseHoles: [AnyJSON], rounds: [AnyJSON],
-                              roundHoles: [AnyJSON], strokes: [AnyJSON], targets: [AnyJSON] = []) {
+                              roundHoles: [AnyJSON], strokes: [AnyJSON], targets: [AnyJSON], asOf start: Date) {
         guard let context = context else { return }
-        // Rows with an unconfirmed local write are skipped, as in `apply`.
+        // Rows this device has written since the answer was read are skipped.
         func each(_ table: String, _ rows: [AnyJSON], _ body: (UUID, [String: AnyJSON]) -> Void) {
             for row in rows {
                 guard let dict = row.objectValue,
                       let idStr = dict["id"]?.stringValue,
                       let id = UUID(uuidString: idStr),
-                      !SupabaseSync.shared.hasPendingWrite(table: table, id: id) else { continue }
+                      !SupabaseSync.shared.hasWritten(table: table, id: id, since: start) else { continue }
                 body(id, dict)
             }
         }
@@ -320,13 +298,14 @@ final class RealtimeSync {
         each("round_holes", roundHoles) { applyHole(context: context, kind: .update, id: $0, record: $1, fromRoundHoles: true) }
         each("strokes", strokes) { applyStroke(context: context, kind: .update, id: $0, record: $1) }
         each("targets", targets) { applyTarget(context: context, kind: .update, id: $0, record: $1) }
-        try? context.save()
+        context.saveOrReport()
         #if os(watchOS)
         WatchDataStore.shared.refreshCurrentRound()
         WatchDataStore.shared.objectWillChange.send()
         #else
         DataStore.shared.loadRounds()
         DataStore.shared.loadCourses()
+        rebuildStatsIfStale()
         DataStore.shared.objectWillChange.send()
         #endif
     }
@@ -335,10 +314,10 @@ final class RealtimeSync {
     /// server's by removing local ones it no longer has: undone or deleted on
     /// the other device while this one wasn't listening (a delete isn't always
     /// delivered live, and catch-up used to only add). Kept: rows with an
-    /// unconfirmed local write (on their way up, not gone), and the holes of a
+    /// local write the answer does not have yet (`hasWritten`), and the holes of a
     /// round whose `round_holes` rewrite hasn't landed (the server doesn't
     /// have their ids yet).
-    private func removeLocalRowsMissingFromServer(roundIds: [String], roundHoles: [AnyJSON],
+    private func removeLocalRowsMissingFromServer(asOf start: Date, roundIds: [String], roundHoles: [AnyJSON],
                                                   strokes: [AnyJSON], targets: [AnyJSON]) {
         guard let context = context else { return }
         func ids(_ rows: [AnyJSON]) -> Set<UUID> {
@@ -351,13 +330,13 @@ final class RealtimeSync {
             guard let roundId = UUID(uuidString: idString),
                   let round = (try? context.fetch(FetchDescriptor<Round>(predicate: #Predicate { $0.id == roundId })))?.first else { continue }
             let goneStrokes = round.strokes.filter {
-                !serverStrokes.contains($0.id) && !sync.hasPendingWrite(table: "strokes", id: $0.id)
+                !serverStrokes.contains($0.id) && !sync.hasWritten(table: "strokes", id: $0.id, since: start)
             }
             let goneTargets = round.targets.filter {
-                !serverTargets.contains($0.id) && !sync.hasPendingWrite(table: "targets", id: $0.id)
+                !serverTargets.contains($0.id) && !sync.hasWritten(table: "targets", id: $0.id, since: start)
             }
             let goneHoles = sync.isRoundHoleRewritePending(roundId) ? [] : round.holes.filter {
-                $0.course == nil && !serverHoles.contains($0.id) && !sync.hasPendingWrite(table: "round_holes", id: $0.id)
+                $0.course == nil && !serverHoles.contains($0.id) && !sync.hasWritten(table: "round_holes", id: $0.id, since: start)
             }
             goneStrokes.forEach { context.delete($0) }
             goneTargets.forEach { context.delete($0) }
@@ -365,7 +344,7 @@ final class RealtimeSync {
             removed += goneStrokes.count + goneTargets.count + goneHoles.count
         }
         guard removed > 0 else { return }
-        try? context.save()
+        context.saveOrReport()
         ClientEventLogger.log("realtime.reconcile.removedLocal", detail: ["rows": .integer(removed)])
     }
 
@@ -463,6 +442,10 @@ final class RealtimeSync {
     private func apply(table: String, kind: ChangeKind, record: [String: AnyJSON]) {
         guard let context = context else { return }
         guard let idString = record["id"]?.stringValue, let id = UUID(uuidString: idString) else { return }
+        // In a shared round the server also sends the others' shots, which
+        // `PlaygroupChannel` shows; this store holds the user's own rounds.
+        if let roundId = record["round_id"]?.stringValue.flatMap(UUID.init(uuidString:)),
+           PlaygroupChannel.shared.isAnotherPlayersRound(roundId) { return }
         #if os(iOS)
         // Forward every server row to the watch, including one held below for
         // a pending write here: the watch has no such write, and the echo of
@@ -491,7 +474,7 @@ final class RealtimeSync {
         case "club_sets":   applyClubSet(context: context, kind: kind, id: id, record: record)
         default: break
         }
-        try? context.save()
+        context.saveOrReport()
         ClientEventLogger.log("realtime.apply", detail: [
             "table": .string(table),
             "kind": .string("\(kind)")
@@ -520,6 +503,7 @@ final class RealtimeSync {
         // the iPhone rounds list.
         if isRoundsRelated { DataStore.shared.loadRounds() }
         if table == "courses" { DataStore.shared.loadCourses() }
+        rebuildStatsIfStale()
         DataStore.shared.objectWillChange.send()
         #endif
     }
@@ -532,10 +516,30 @@ final class RealtimeSync {
     /// A row the phone forwarded (`WatchConnectivityManager.relayRow`), applied
     /// exactly like a live event.
     func applyRelayed(table: String, kind: String, recordJSON: Data) {
-        guard let record = try? JSONDecoder().decode([String: AnyJSON].self, from: recordJSON) else { return }
+        let record: [String: AnyJSON]
+        do {
+            record = try JSONDecoder().decode([String: AnyJSON].self, from: recordJSON)
+        } catch {
+            ClientEventLogger.log("realtime.relayed.decode.failed", detail: [
+                "table": .string(table), "error": ClientEventLogger.describe(error)
+            ])
+            return
+        }
         let change: ChangeKind = kind == "insert" ? .insert : kind == "delete" ? .delete : .update
         apply(table: table, kind: change, record: record)
     }
+
+    #if os(iOS)
+    /// A round ended on another device: its strokes count from now, and the
+    /// saved stats are otherwise rebuilt only when this phone ends or deletes one.
+    private var statsAreStale = false
+
+    private func rebuildStatsIfStale() {
+        guard statsAreStale else { return }
+        statsAreStale = false
+        DataStore.shared.rebuildPlayerStats()
+    }
+    #endif
 
     private func applyRound(context: ModelContext, kind: ChangeKind, id: UUID, record: [String: AnyJSON]) {
         let descriptor = FetchDescriptor<Round>(predicate: #Predicate { $0.id == id })
@@ -559,6 +563,9 @@ final class RealtimeSync {
         let selectedTeeId = record["selected_tee_id"]?.stringValue.flatMap(UUID.init(uuidString:))
         let endedAt = record["ended_at"]?.stringValue.flatMap(Self.parseISODate)
         let lastActivityAt = record["last_activity_at"]?.stringValue.flatMap(Self.parseISODate)
+        #if os(iOS)
+        if endedAt != nil, existing?.endedAt == nil { statsAreStale = true }
+        #endif
         if let existing = existing {
             existing.courseId = courseId
             existing.courseName = courseName
@@ -777,18 +784,25 @@ final class RealtimeSync {
             .filter { !$0.holes.isEmpty }
             .map(\.id.uuidString)
         var applied = 0
-        for start in stride(from: 0, to: courseIds.count, by: 50) {
-            let batch = Array(courseIds[start..<min(start + 50, courseIds.count)])
-            guard let rows = try? await pagedSelect("holes", { $0.in("course_id", values: batch) }) else { continue }
+        for first in stride(from: 0, to: courseIds.count, by: 50) {
+            let batch = Array(courseIds[first..<min(first + 50, courseIds.count)])
+            let start = Date()
+            let rows: [AnyJSON]
+            do {
+                rows = try await pagedSelect("holes") { $0.in("course_id", values: batch) }
+            } catch {
+                ClientEventLogger.log("courseHoles.reconcile.failed", detail: ["error": ClientEventLogger.describe(error)])
+                continue
+            }
             for row in rows {
                 guard let dict = row.objectValue,
                       let id = dict["id"]?.stringValue.flatMap(UUID.init(uuidString:)),
-                      !SupabaseSync.shared.hasPendingWrite(table: "holes", id: id) else { continue }
+                      !SupabaseSync.shared.hasWritten(table: "holes", id: id, since: start) else { continue }
                 applyHole(context: context, kind: .update, id: id, record: dict, fromRoundHoles: false)
                 applied += 1
             }
         }
-        try? context.save()
+        context.saveOrReport()
         ClientEventLogger.log("courseHoles.reconciled", detail: [
             "courses": .integer(courseIds.count), "rows": .integer(applied)
         ])
@@ -871,6 +885,11 @@ final class RealtimeSync {
         if let existing = existing {
             existing.holeNumber = holeNumber; existing.latitude = lat; existing.longitude = lon
             existing.serverVersion = version ?? existing.serverVersion
+            // It arrived before its round did.
+            if existing.round == nil, let roundId = record["round_id"]?.stringValue.flatMap(UUID.init(uuidString:)) {
+                let rd = FetchDescriptor<Round>(predicate: #Predicate { $0.id == roundId })
+                if let round = (try? context.fetch(rd))?.first { round.targets.append(existing) }
+            }
         } else {
             let t = Target(id: id, holeNumber: holeNumber, coordinate: coord)
             t.serverVersion = version

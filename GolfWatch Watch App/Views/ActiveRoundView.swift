@@ -58,13 +58,6 @@ struct ActiveRoundView: View {
     }
     @State var activeSettingsSheet: SettingsSheet?
     @State var isAutoSelectingClub = false      // True when we're programmatically updating club
-    /// Stack of auto-added strokes paired with their swing_event row ids.
-    /// Each auto-detect → push (strokeId, eventId). Undo button on the main
-    /// screen pops from the top: deletes the stroke and edits the swing_event
-    /// row to false_positive/high. Manual strokes are NOT in this stack
-    /// (they're undoable via the same button but skip event labeling).
-    @State var autoAddStack: [(strokeId: UUID, eventId: UUID, swingType: SwingType)] = []
-    @State var lastAutoAddedLocation: CLLocationCoordinate2D?  // GPS of last auto-added stroke for practice replacement
     @FocusState var isMapFocused: Bool
     @FocusState var isMainViewFocused: Bool
 
@@ -352,7 +345,8 @@ struct ActiveRoundView: View {
 
         guard store.currentRound != nil, !workoutManager.isWorkoutActive else { return }
         workoutManager.requestAuthorization { success, _ in
-            if success {
+            // The round may have ended while the permission answer was on its way.
+            if success, store.currentRound != nil {
                 workoutManager.startWorkout()
             }
         }
@@ -367,8 +361,6 @@ struct ActiveRoundView: View {
     func handleCurrentHoleNumberChange() {
         manualClubOverride = false
         onGreenOverride = false
-        lastAutoAddedLocation = nil
-        autoAddStack.removeAll()
         locationManager.setGPSPowerMode(.full)
         restoreCalculatedMapPosition(force: true)
         if let uid = WatchAuthSession.shared.currentUserId,

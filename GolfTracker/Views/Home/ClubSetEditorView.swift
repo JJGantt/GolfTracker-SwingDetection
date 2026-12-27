@@ -149,12 +149,8 @@ struct ClubSetEditorView: View {
         let trimmedName = setName.trimmingCharacters(in: .whitespaces)
         guard !trimmedName.isEmpty else { return }
 
-        // Preserve the canonical Drive→Putt order (longest avg distance first)
-        // regardless of toggle order. Without explicit sort here, the saved
-        // typeSelections inherit SwiftData's arbitrary fetch order.
-        let typeOrder = store.clubTypes
-            .sorted { ($0.averageDistance ?? 0) > ($1.averageDistance ?? 0) }
-            .map(\.id)
+        // Saved in bag order, whatever order the types were ticked in.
+        let typeOrder = store.clubTypes.map(\.id)
         let orderedSelections = typeSelections.sorted {
             let i0 = typeOrder.firstIndex(of: $0.typeId) ?? Int.max
             let i1 = typeOrder.firstIndex(of: $1.typeId) ?? Int.max

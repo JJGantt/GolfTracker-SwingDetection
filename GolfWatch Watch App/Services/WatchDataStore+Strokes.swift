@@ -38,11 +38,11 @@ extension WatchDataStore {
         context.insert(stroke)
         round.strokes.append(stroke)
         round.lastActivityAt = Date()
-        try? context.save()
+        context.saveOrReport()
 
         // Push to Supabase via the shared sync layer.
         SupabaseSync.shared.upsertStroke(stroke, roundId: round.id)
-        SupabaseSync.shared.upsertRound(round)
+        SupabaseSync.shared.updateRound(round)
         objectWillChange.send()
         return stroke.id
     }
@@ -67,7 +67,7 @@ extension WatchDataStore {
         guard let round = currentRound, let context = context else { return }
         guard let stroke = round.strokes.first(where: { $0.id == strokeId }) else { return }
         stroke.clubId = clubId
-        try? context.save()
+        context.saveOrReport()
         SupabaseSync.shared.upsertStroke(stroke, roundId: round.id)
         objectWillChange.send()
     }
@@ -88,7 +88,7 @@ extension WatchDataStore {
         if let lastStroke = strokesForHole.sorted(by: { $0.strokeNumber < $1.strokeNumber }).last {
             let strokeId = lastStroke.id
             context.delete(lastStroke)
-            try? context.save()
+            context.saveOrReport()
             SupabaseSync.shared.deleteStroke(id: strokeId)
             objectWillChange.send()
         } else if let previous = round.hole(before: round.currentHoleNumber),
@@ -113,8 +113,8 @@ extension WatchDataStore {
         let toDelete = round.targets.filter { $0.holeNumber == holeNumber }
         ClientEventLogger.log("replaceTargets.toDelete", detail: ["count": .integer(toDelete.count)])
         for target in toDelete {
-            context.delete(target)
             SupabaseSync.shared.deleteTarget(id: target.id)
+            context.delete(target)
         }
         for coord in coordinates {
             let t = Target(holeNumber: holeNumber, coordinate: coord)
@@ -122,7 +122,7 @@ extension WatchDataStore {
             round.targets.append(t)
             SupabaseSync.shared.upsertTarget(t, roundId: round.id)
         }
-        try? context.save()
+        context.saveOrReport()
         ClientEventLogger.log("replaceTargets.saved", detail: ["roundTargetsCount": .integer(round.targets.count)])
         objectWillChange.send()
     }

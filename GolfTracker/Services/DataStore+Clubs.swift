@@ -21,15 +21,28 @@ extension DataStore {
         // Don't allow deleting default types
         guard !clubType.isDefault else { return }
 
-        let removedClubIds = availableClubs.filter { $0.clubTypeId == clubType.id }.map { $0.id }
+        let typeId = clubType.id
+        let removedClubs = availableClubs.filter { $0.clubTypeId == typeId }
+        let removedClubIds = removedClubs.map(\.id)
         clubTypes.removeAll { $0.id == clubType.id }
 
         // Remove all clubs that use this type
         availableClubs.removeAll { $0.clubTypeId == clubType.id }
 
+        // And its place in every set: the server refuses a selection naming a
+        // deleted type, every time the set is saved.
+        for set in clubSets where set.typeSelections.contains(where: { $0.typeId == typeId }) {
+            set.typeSelections.removeAll { $0.typeId == typeId }
+        }
+
+        // Out of the store as well as the lists: a row left there comes back at
+        // the next launch, and the next save would upload it again.
+        removedClubs.forEach { context?.delete($0) }
+        context?.delete(clubType)
         saveClubTypes()
         saveClubs()
-        SupabaseSync.shared.deleteClubType(id: clubType.id)
+        saveClubSets()
+        SupabaseSync.shared.deleteClubType(id: typeId)
         for id in removedClubIds { SupabaseSync.shared.deleteClub(id: id) }
     }
 
@@ -92,9 +105,11 @@ extension DataStore {
             }
         }
 
+        let clubId = club.id
+        context?.delete(club)
         saveClubs()
         saveClubSets()
-        SupabaseSync.shared.deleteClub(id: club.id)
+        SupabaseSync.shared.deleteClub(id: clubId)
     }
 
     func getClubs(forType typeId: UUID) -> [ClubData] {
@@ -128,9 +143,11 @@ extension DataStore {
     }
 
     func deleteClubSet(_ clubSet: ClubSet) {
-        clubSets.removeAll { $0.id == clubSet.id }
+        let setId = clubSet.id
+        clubSets.removeAll { $0.id == setId }
+        context?.delete(clubSet)
         saveClubSets()
-        SupabaseSync.shared.deleteClubSet(id: clubSet.id)
+        SupabaseSync.shared.deleteClubSet(id: setId)
     }
 
     func setActiveClubSet(_ clubSet: ClubSet) {
@@ -186,21 +203,30 @@ extension DataStore {
     // MARK: - Loading, saving and the first-launch reconcile
 
     /// Async reconciliation between local SwiftData and Supabase for the
-    /// clubs/types/sets catalog. Runs once at startup. Three branches:
+    /// clubs/types/sets catalog. Runs at startup and whenever a session
+    /// arrives (a new user signs in after launch). Three branches:
     ///   1. Local already populated → nothing to do.
     ///   2. Local empty + Supabase populated → hydrate from Supabase.
     ///   3. Local empty + Supabase empty → seed fresh defaults locally and
     ///      push to Supabase. This is the only path that creates new rows.
     func reconcileClubsWithSupabase() async {
+        if let running = clubReconcile { return await running.value }
+        let run = Task { await performClubReconcile() }
+        clubReconcile = run
+        await run.value
+        clubReconcile = nil
+    }
+
+    private func performClubReconcile() async {
         // Already have a local catalog — assume it's authoritative.
         let hasLocalCatalog = !clubTypes.isEmpty && !availableClubs.isEmpty && !clubSets.isEmpty
         if hasLocalCatalog { return }
-        // Not signed in — defer (sign-in handler can re-trigger via
-        // configure, or we can revisit if the auth flow needs an explicit
-        // hook here).
+        // Signed out: `AuthManager` calls again when a session arrives.
         guard AuthManager.shared.currentUserId != nil else { return }
         let supabase = SupabaseManager.shared
         do {
+            // Signed out, "nothing there" would seed a second catalog.
+            try await supabase.requireSession()
             async let typesAsync: [ClubTypeDTO] = supabase.from("club_types").select().execute().value
             async let clubsAsync: [ClubDTO] = supabase.from("clubs").select().execute().value
             async let setsAsync: [ClubSetDTO] = supabase.from("club_sets").select().execute().value
@@ -260,11 +286,12 @@ extension DataStore {
                 context.insert(ClubSet(id: id, name: s.name, typeSelections: typeSels, isActive: s.is_active ?? false, dateCreated: dc, dateModified: dm))
             }
         }
-        try? context.save()
+        context.saveOrReport()
         loadClubTypes()
         loadClubs()
         loadClubSets()
-        objectWillChange.send()
+        // Distances per club need the clubs.
+        rebuildPlayerStats()
     }
 
     /// One-time seed of the default 16 club types + a single default ClubData
@@ -310,7 +337,7 @@ extension DataStore {
         // stamped so the order is authoritative from here on. One-time —
         // `renumberBagOrder` reports no change once everything is numbered.
         if clubTypes.renumberBagOrder() {
-            try? context.save()
+            context.saveOrReport()
             for t in clubTypes { SupabaseSync.shared.upsertClubType(t) }
         }
     }
@@ -318,7 +345,7 @@ extension DataStore {
     func saveClubTypes() {
         guard let context = context else { return }
         for t in clubTypes where t.modelContext == nil { context.insert(t) }
-        try? context.save()
+        context.saveOrReport()
         for t in clubTypes { SupabaseSync.shared.upsertClubType(t) }
     }
 
@@ -335,14 +362,14 @@ extension DataStore {
     func saveClubs() {
         guard let context = context else { return }
         for c in availableClubs where c.modelContext == nil { context.insert(c) }
-        try? context.save()
+        context.saveOrReport()
         for c in availableClubs { SupabaseSync.shared.upsertClub(c) }
     }
 
     func saveClubSets() {
         guard let context = context else { return }
         for s in clubSets where s.modelContext == nil { context.insert(s) }
-        try? context.save()
+        context.saveOrReport()
         for s in clubSets { SupabaseSync.shared.upsertClubSet(s) }
     }
 }

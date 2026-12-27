@@ -72,7 +72,7 @@ struct AddHoleMapView: View {
 }
 
 struct AddHoleOverlay: View {
-    let holeCount: Int
+    let holeNumber: Int
     let hasGreenCandidates: Bool
     let userLocation: CLLocation?
     @Binding var temporaryHolePosition: CLLocationCoordinate2D?
@@ -103,7 +103,7 @@ struct AddHoleOverlay: View {
 
                 // Centered title + yardage/instruction
                 VStack(spacing: 4) {
-                    Text("Add Hole \(holeCount + 1)")
+                    Text("Add Hole \(holeNumber)")
                         .font(.title2)
                         .fontWeight(.semibold)
 

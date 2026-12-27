@@ -12,6 +12,7 @@ extension WatchDataStore {
             guard WatchAuthSession.shared.currentUserId != nil else { return }
             let supabase = SupabaseManager.shared
             do {
+                try await supabase.requireSession()
                 async let typesAsync: [ClubTypeDTO] = supabase.from("club_types").select().execute().value
                 async let clubsAsync: [ClubDTO] = supabase.from("clubs").select().execute().value
                 async let setsAsync: [ClubSetDTO] = supabase.from("club_sets").select().execute().value
@@ -59,7 +60,7 @@ extension WatchDataStore {
                         }
                     }
 
-                    try? context.save()
+                    context.saveOrReport()
                     // Republish the cached arrays so views pick up new clubs.
                     self.refreshClubsCache()
                     self.objectWillChange.send()
@@ -140,8 +141,8 @@ extension WatchDataStore {
         // than typeSelections' internal order, so the crown has a stable,
         // predictable progression.
         let typeOrder = clubTypes.map(\.id)
-        let selectionsByType = Dictionary(uniqueKeysWithValues:
-            activeSet.typeSelections.map { ($0.typeId, $0.activeClubId) }
+        let selectionsByType = Dictionary(
+            activeSet.typeSelections.map { ($0.typeId, $0.activeClubId) }, uniquingKeysWith: { first, _ in first }
         )
         let mapped = typeOrder.compactMap { typeId -> ClubData? in
             guard let activeClubId = selectionsByType[typeId] ?? nil else { return nil }

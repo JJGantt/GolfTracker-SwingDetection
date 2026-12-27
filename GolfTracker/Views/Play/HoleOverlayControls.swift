@@ -151,6 +151,7 @@ struct HoleOverlayControls: View {
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.borderedProminent)
+                    .disabled(!StrokeRules.mayAddHole(after: hole.number))
                 } else {
                     Button(action: onNext) {
                         Label("Next", systemImage: "chevron.right")

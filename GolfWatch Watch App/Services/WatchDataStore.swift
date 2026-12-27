@@ -33,6 +33,11 @@ class WatchDataStore: ObservableObject {
     /// inserted via Realtime sync from the phone immediately appears as
     /// current on the watch (and vice versa) without any explicit handoff.
     /// `refreshCurrentRound()` re-evaluates the query and updates this id.
+    /// Set when the app comes back from a crash mid-round; the home screen
+    /// opens the round and clears it.
+    @Published var reopenRound = false
+    /// The detection behind each auto-added stroke, for undo.
+    var autoAddedSwings = AutoAddedSwings()
     @Published private(set) var currentRoundId: UUID?
     // Note: this used to have a didSet that read `round.locationTestModeEnabled`
     // (a legacy per-round flag) and called `LocationManager.setTestModeEnabled`.
@@ -60,6 +65,15 @@ class WatchDataStore: ObservableObject {
         let mostRecent = rounds.first { $0.endedAt == nil && $0.date >= cutoff }
         let newId = mostRecent?.id
         if newId != currentRoundId { currentRoundId = newId }
+        LocationManager.shared.setRoundIsOpen(newId != nil)
+        // A round ended on the phone stops recording here too, and one still
+        // open after a relaunch resumes.
+        RoundRecording.shared.reconcile(
+            roundIsOpen: { id in rounds.contains { $0.id == id && $0.endedAt == nil && $0.date >= cutoff } },
+            holeNumber: { [weak self] id in
+                guard let round = self?.currentRound, round.id == id else { return nil }
+                return round.currentHoleNumber
+            })
         // Make sure the in-memory osm_polygons cache is populated for the
         // current round's course. The resolver populates it on a fresh
         // round-start, but resumed rounds (cold launch, mid-round app
@@ -90,6 +104,8 @@ class WatchDataStore: ObservableObject {
     /// satisfy rule 1 for the picker themselves.
     var canonicalHolePlacementsByCourse: [UUID: [Int: (lat: Double, lon: Double, par: Int?)]] = [:]
     @Published var holeDetectionDataByCourse: [UUID: CourseHoleDetectionData] = [:]
+    /// Courses whose OSM data this launch has asked the server for.
+    var osmLookedUp: Set<UUID> = []
     /// Where a blob request to the iPhone stands. `queued`, `running` and
     /// `failed` are the phone's own reports (`HoleDetectionPhoneState`);
     /// `sent` and `unreachable` are what the watch knows before it hears back.
@@ -419,7 +435,7 @@ extension WatchDataStore: RoundStoreShared {
 
     func adoptServerActivity(_ date: Date, for round: Round) {
         round.lastActivityAt = date
-        try? context?.save()
+        context?.saveOrReport()
     }
 
     func refreshAfterReconcile() {

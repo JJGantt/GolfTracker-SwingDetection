@@ -54,8 +54,24 @@ The SDK's "Failed to retrieve session: errSecItemNotFound" (an empty keychain, l
 call while signed out) is written as `auth.noStoredSession`, which is not a failure: signed out is a
 state, and what it stops reports itself (`watchAuth.setSession.failed`, `testmode.bootstrap.bail.noAuth`).
 The rule is `SDKLogEvent`; any other keychain error is still `sdk.error`.
-The watch's first 800Hz upload refused with Storage 409 is `swing.upload.raw.alreadyStored`, not a
-failure: the longer late copy (`uploadRawAccelLate`) got there first (`RawAccelUploadEvent`).
+
+The watch's swing uploads wait in `UploadOutbox`. Each ends as `<name>.ok`, `<name>.alreadyStored` (the
+server has it from an attempt whose answer was lost) or `<name>.failed` (refused outright, dropped). A
+queue still failing at the backoff's cap is `swing.upload.stuck`, one over its size limit is
+`swing.upload.dropped`. The path samples behind the height map work the same way:
+`altitude.flush.retrying`, then `altitude.flush.stuck`.
+
+Sensors and messages that go quiet report themselves: `rawAccel.noSource` (no 800 Hz accelerometer to
+open), `rawAccel.stream.restart.failed` (the stream is still silent at its fourth restart),
+`location.update.failed` (Core Location's own errors), `wc.payload.decode.failed` (a message or context
+entry from the other device this build cannot read) and `elevation.resolve.failed` (the course re-solve
+answered anything but success or 422, which means too little data to solve yet).
+
+Crashes are `app.crashed` at the next launch (an uncaught exception, or on the phone MetricKit's
+report), `app.endedMidRound` when it ended while recording a round (with its last
+memory, processor share, heat and whether it was on screen: `RecordingVitals`, saved every 30 s),
+`app.endedInFront` when it ended on screen outside a round and left no record, and `app.hung`
+(phone only) for a frozen screen (`CrashReporter`).
 
 ## The outbox: nothing lost to a dead network
 

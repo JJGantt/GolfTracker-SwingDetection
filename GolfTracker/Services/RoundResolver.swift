@@ -208,7 +208,7 @@ final class RoundResolver {
             // shared yet but is in OSM). Always merge so the user sees
             // every nearby course and we only auto-pick when there's truly
             // a single candidate.
-            async let sharedAsync = (try? await self.fetchSharedCoursesNear(currentLocation)) ?? []
+            async let sharedAsync = self.sharedCoursesNear(currentLocation)
             async let osmAsync = await self.fetchOSMCandidates(near: currentLocation)
             let shared = await sharedAsync
             let osm = await osmAsync
@@ -278,6 +278,16 @@ final class RoundResolver {
         let external_course_id: String?
         /// Encoded as JSONB on the server; decoded into OSMCourseData below.
         let osm_polygons: OSMCourseData?
+    }
+
+    /// Empty when the read fails, so the round can still start from OSM.
+    private func sharedCoursesNear(_ coordinate: CLLocationCoordinate2D) async -> [CourseCandidate] {
+        do {
+            return try await fetchSharedCoursesNear(coordinate)
+        } catch {
+            ClientEventLogger.log("resolver.sharedQuery.failed", detail: ["error": ClientEventLogger.describe(error)])
+            return []
+        }
     }
 
     private func fetchSharedCoursesNear(_ coordinate: CLLocationCoordinate2D) async throws -> [CourseCandidate] {
@@ -554,9 +564,13 @@ final class RoundResolver {
                 // gets it now. The server only fills what the row lacks.
                 if let osmId, externalCourseId == nil, let scorecard {
                     Task {
-                        _ = try? await self.registerSharedCourse(
-                            courseId: courseId, osm: OSMElementRef(id: osmId),
-                            externalCourseId: String(scorecard.id))
+                        do {
+                            _ = try await self.registerSharedCourse(
+                                courseId: courseId, osm: OSMElementRef(id: osmId),
+                                externalCourseId: String(scorecard.id))
+                        } catch {
+                            ClientEventLogger.log("resolver.scorecard.attach.failed", detail: ["error": ClientEventLogger.describe(error)])
+                        }
                     }
                 }
                 let resolution = Resolution(
@@ -632,7 +646,13 @@ final class RoundResolver {
                                         progress: @escaping (Step) -> Void,
                                         completion: @escaping (Resolution?) -> Void) {
         Task {
-            let osmData = try? await self.osm.fetchCourseGeometry(for: osmCandidate).get()
+            let osmData: OSMCourseData?
+            do {
+                osmData = try await self.osm.fetchCourseGeometry(for: osmCandidate).get()
+            } catch {
+                ClientEventLogger.log("resolver.osmGeometry.failed", detail: ["error": ClientEventLogger.describe(error)])
+                osmData = nil
+            }
             let resolution = Resolution(
                 courseId: UUID(),
                 courseName: name,
@@ -724,7 +744,7 @@ final class RoundResolver {
                         return
                     }
                 } catch {
-                    dprint("[RoundResolver] cached tees fetch failed: \(error)")
+                    ClientEventLogger.log("resolver.scorecard.cachedTees.failed", detail: ["error": ClientEventLogger.describe(error)])
                 }
                 // Cache miss — fall through to fresh search + picker.
                 self.runScorecardSearchWithPicker(courseName: courseName, coordinate: coordinate, courseId: courseId, completion: completion)
@@ -821,6 +841,7 @@ final class RoundResolver {
             guard share >= Self.scorecardConsensusAgreement else { return nil }
             return Int(modalId)
         } catch {
+            ClientEventLogger.log("resolver.scorecard.consensus.failed", detail: ["error": ClientEventLogger.describe(error)])
             return nil
         }
     }
@@ -830,6 +851,7 @@ final class RoundResolver {
             let cached = try await GolfCourseAPIService.shared.cachedTees(forExternalCourseId: externalId)
             return makeStubCourse(externalId: externalId, name: name, coord: coord, cachedTees: cached)
         } catch {
+            ClientEventLogger.log("resolver.scorecard.cachedTees.failed", detail: ["error": ClientEventLogger.describe(error)])
             return nil
         }
     }
@@ -858,7 +880,7 @@ final class RoundResolver {
                 "externalCourseId": .integer(externalCourseId)
             ])
         } catch {
-            dprint("[RoundResolver] record scorecard pick failed: \(error)")
+            ClientEventLogger.log("resolver.scorecard.pick.failed", detail: ["error": ClientEventLogger.describe(error)])
         }
     }
 
@@ -880,6 +902,7 @@ final class RoundResolver {
             return distinctUsers >= Self.scorecardSkipVoteThreshold
         } catch {
             // On error, don't gate — let the search proceed.
+            ClientEventLogger.log("resolver.scorecard.skipVotes.failed", detail: ["error": ClientEventLogger.describe(error)])
             return false
         }
     }
@@ -900,7 +923,7 @@ final class RoundResolver {
                 "courseId": .string(courseId.uuidString)
             ])
         } catch {
-            dprint("[RoundResolver] record scorecard skip failed: \(error)")
+            ClientEventLogger.log("resolver.scorecard.skip.failed", detail: ["error": ClientEventLogger.describe(error)])
         }
     }
 

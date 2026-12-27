@@ -230,6 +230,14 @@ enum ElevationFoldIn {
         let supabase = SupabaseManager.shared.client
         let roundId = marker.roundId
 
+        // Folding in part of a round, or finding none of it and calling the
+        // round done, would lose the rest.
+        await LocationManager.shared.drainPathUploads()
+        guard await !LocationManager.shared.hasQueuedPath(roundId: roundId) else {
+            ClientEventLogger.log("elevation.foldin.deferred", detail: ["roundId": .string(roundId.uuidString)])
+            return  // marker stays; retryPending will re-attempt
+        }
+
         // Paged. A 9-hole round is ~1400 readings and 18 holes ~2400, both past
         // PostgREST's 1000-row cap on an unbounded select — which this used to
         // be, so every fold-in was solving its offset from the first third of
@@ -291,21 +299,21 @@ enum ElevationFoldIn {
         // retry path where the round may no longer be loaded locally.
         // A number can have a shared row and the user's own; theirs wins.
         struct GreenRow: Decodable { let number: Int; let latitude: Double?; let longitude: Double?; let owner_id: UUID? }
-        var greensByHole: [Int: CLLocationCoordinate2D] = [:]
-        if let rows: [GreenRow] = try? await supabase
-            .from("holes")
-            .select("number,latitude,longitude,owner_id")
-            .eq("course_id", value: marker.courseId.uuidString)
-            .execute()
-            .value {
+        do {
+            // A failed read is a failed attempt, retried later: folding in
+            // with no greens would skip the seeding gate.
+            var greensByHole: [Int: CLLocationCoordinate2D] = [:]
+            let rows: [GreenRow] = try await supabase
+                .from("holes")
+                .select("number,latitude,longitude,owner_id")
+                .eq("course_id", value: marker.courseId.uuidString)
+                .execute()
+                .value
             for r in rows.sorted(by: { ($0.owner_id == nil ? 0 : 1) < ($1.owner_id == nil ? 0 : 1) }) {
                 guard let la = r.latitude, let lo = r.longitude else { continue }
                 greensByHole[r.number] = CLLocationCoordinate2D(latitude: la, longitude: lo)
             }
-        }
-
-        let greens = Array(greensByHole.values)
-        do {
+            let greens = Array(greensByHole.values)
             try await foldInCourse(courseId: marker.courseId, samples: samples, greens: greens)
             clearPending(roundId: roundId)
             ClientEventLogger.log("elevation.foldin.done", detail: [
@@ -524,7 +532,9 @@ enum ElevationFoldIn {
             req.timeoutInterval = 180
             let (data, resp) = try await URLSession.shared.data(for: req)
             let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-            ClientEventLogger.log("elevation.resolve.requested", detail: [
+            // 422 is a course with too little data to solve yet.
+            let answered = (200..<300).contains(code) || code == 422
+            ClientEventLogger.log(answered ? "elevation.resolve.requested" : "elevation.resolve.failed", detail: [
                 "courseId": .string(courseId.uuidString),
                 "status": .integer(code),
                 "detail": .string(String(data: data, encoding: .utf8)?.prefix(200).description ?? "")

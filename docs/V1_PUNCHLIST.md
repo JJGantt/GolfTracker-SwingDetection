@@ -817,7 +817,7 @@ new holes. (Unverified: whether the phone's rejected hole upserts then sit in th
 
 **Status:** DONE (2026-09-14, `fcb7484`, `559b36d`) · **Decision:** fix it.
 
-**What shipped:** a hole change is one PATCH (`updateCurrentHole`); `upsertRound` writes
+**What shipped:** a hole change is one PATCH (`updateRound`); `upsertRound` writes
 the round row only; each device's writes go through one ordered on-disk queue (merging
 repeats, dropping writes the server refuses outright); an incoming row never overwrites
 a local write still waiting for confirmation; opening Play writes nothing. Verified:
@@ -1003,3 +1003,31 @@ to the live ones. Today a rejection is uploaded only when a manual stroke claims
 (`claimAllRejectionsSinceLastStroke`); the loose tier needs every rejection that passes the loose
 gates uploaded as it happens. This catches only misses that reached the gates (setup found,
 backswing and downswing paired); earlier misses still need the full-round motion upload.
+
+---
+
+# Part 8 — The watch app is killed during rounds (found 2026-12-27, cause not known)
+
+The 2026-12-16 round (build 80, 4 h 16 min) had **13 relaunches** of the watch app, 13 to 35 minutes
+apart. The 2026-10-25 round (4 h, a build from before the November changes) had none; 2026-09-25 had 2 and
+2026-09-07 had 1. Nothing reported it: the app only noticed an ending while on screen.
+
+- Every detection in the round logged the workout session as running and the 800 Hz stream as up, so
+  the app was not merely suspended.
+- The first kill came within two minutes of six detections in 15 seconds, each slicing and uploading motion.
+- No crash row and no crash log on the phone. The system's limits on processor time and memory both end an
+  app this way. Which one is not known.
+- **Not another app taking the workout session.** Heart-rate readings, about every 5 s while a workout
+  runs, continue to within seconds of 12 of the 13 relaunches and resume at once: the workout was still
+  StrokeSaver's when it died, and the watch restarted the app immediately. StatusHub's own workout hold
+  saves each session to Health, and none is saved for that day. The exception is 14:05: readings are
+  minutes apart from 14:03 to 14:22, so the workout itself was down around that relaunch.
+- The watch app did not declare `workout-processing` in `WKBackgroundModes`, which Apple requires for
+  background workouts. Restored. The October round ran without it too, so it does not explain the change.
+- Ruled out by reading: the 3-minute motion buffer, the 800 Hz ring and the event outbox are all bounded.
+- On a course OSM has no data for, the watch refetched the course after every round row (243 fetches in
+  that round against 2 in October). Fixed: once a launch. Not shown to be the cause.
+
+What a relaunch cost is fixed: path, altitude and workout recording resume, and the stroke queue was
+already on disk. **Next step:** play a round on a build with `RecordingVitals` and read
+`app.endedMidRound` (`cpuShare`, `memoryMB`, `memoryLeftMB`).

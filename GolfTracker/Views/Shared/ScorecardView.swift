@@ -38,7 +38,7 @@ struct ScorecardView: View {
     /// round yet; their score column renders empty.
     private var holesSorted: [Hole] {
         let real = round.holes
-        let realByNumber = Dictionary(uniqueKeysWithValues: real.map { ($0.number, $0) })
+        let realByNumber = Dictionary(real.map { ($0.number, $0) }, uniquingKeysWith: { first, _ in first })
         guard let teeHoles = teeHoles, !teeHoles.isEmpty else {
             return real.sorted { $0.number < $1.number }
         }

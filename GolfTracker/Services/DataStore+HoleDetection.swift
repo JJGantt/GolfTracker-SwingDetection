@@ -232,7 +232,7 @@ extension DataStore {
         do {
             let data = try Data(contentsOf: holeDetectionFileURL)
             let detections = try JSONDecoder().decode([CourseHoleDetectionData].self, from: data)
-            holeDetectionDataByCourse = Dictionary(uniqueKeysWithValues: detections.map { ($0.courseId, $0) })
+            holeDetectionDataByCourse = Dictionary(detections.map { ($0.courseId, $0) }, uniquingKeysWith: { _, last in last })
         } catch {
             dprint("📱 [DataStore] Failed to load hole detection data: \(error.localizedDescription)")
             ClientEventLogger.log("holeDetection.load.failed", detail: ["error": ClientEventLogger.describe(error)])

@@ -157,6 +157,12 @@ struct WatchHomeView: View {
             .navigationDestination(isPresented: $navigateToActiveRound) {
                 ActiveRoundView()
             }
+            // Relaunched after a crash mid-round → back into it.
+            .onChange(of: store.reopenRound, initial: true) { _, reopen in
+                guard reopen, store.currentRound != nil else { return }
+                store.reopenRound = false
+                navigateToActiveRound = true
+            }
             // Resolver succeeded → navigate. Watching for currentRound flip to non-nil
             // when no round was active when the user tapped the button.
             .onChange(of: store.currentRound?.id) { _, newId in

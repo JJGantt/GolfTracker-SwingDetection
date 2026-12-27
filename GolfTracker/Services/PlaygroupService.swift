@@ -82,40 +82,17 @@ final class PlaygroupService: Sendable {
 
     // MARK: - Discovery (Join screen)
 
-    /// Maximum distance (meters) between joiner's current GPS and the host's
-    /// recorded GPS for a playgroup to appear in the joiner's "Nearby" list.
-    /// Tight on purpose — multiplayer is for people physically together at
-    /// the same course, not "anyone on the same continent."
-    static let nearbyMaxMeters: Double = 100
-
-    /// Returns playgroups the user can join: open status, NOT a group they're
-    /// already in, AND (when `currentLocation` is provided) within
-    /// `nearbyMaxMeters` of the host's recorded GPS. If the joiner has no GPS
-    /// yet, returns an empty list rather than the global open set — pairing
-    /// across the country is never the right answer.
+    /// Open playgroups hosted within 100 m of here that the user is not in.
+    /// The server does the comparing (`nearby_playgroups`, migration 00062);
+    /// a group is otherwise readable only by its host and members. Without a
+    /// GPS fix the list is empty: multiplayer is for people physically
+    /// together at the same course.
     func nearbyJoinable(currentLocation: CLLocationCoordinate2D?) async throws -> [Playgroup] {
-        guard let userId = currentUserId() else { throw PlaygroupError.notSignedIn }
+        guard currentUserId() != nil else { throw PlaygroupError.notSignedIn }
         guard let here = currentLocation else { return [] }
-        let groups: [Playgroup] = try await supabase.from("playgroups")
-            .select()
-            .eq("status", value: "open")
-            .order("started_at", ascending: false)
+        return try await supabase.client.rpc("nearby_playgroups", params: ["p_lat": here.latitude, "p_lon": here.longitude])
             .execute()
             .value
-        // Filter out groups the user is already in.
-        let myMemberships: [PlaygroupMember] = try await supabase.from("playgroup_members")
-            .select()
-            .eq("user_id", value: userId)
-            .execute()
-            .value
-        let myGroupIds = Set(myMemberships.map { $0.playgroupId })
-        let hereLoc = CLLocation(latitude: here.latitude, longitude: here.longitude)
-        return groups.filter { pg in
-            guard !myGroupIds.contains(pg.id) else { return false }
-            guard let lat = pg.hostLat, let lon = pg.hostLon else { return false }
-            let hostLoc = CLLocation(latitude: lat, longitude: lon)
-            return hereLoc.distance(from: hostLoc) <= PlaygroupService.nearbyMaxMeters
-        }
     }
 
     // MARK: - Join flow

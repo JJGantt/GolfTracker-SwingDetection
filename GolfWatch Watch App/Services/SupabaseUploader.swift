@@ -1,4 +1,5 @@
 import Foundation
+import Network
 import os
 import StrokeSaverAlgorithms
 import Supabase
@@ -9,15 +10,21 @@ import Supabase
 ///
 /// Detections arrive on the motion and raw-accel queues; the popup, Swing Test
 /// and monitoring stop act on main. The one piece of mutable state, the pending
-/// event and the test session it belongs to, sits behind `state`, and every
-/// upload runs in its own task.
+/// event and the test session it belongs to, sits behind `state`. Every upload
+/// is written out on `work`, in the order the calls came, and handed to
+/// `outbox`, which keeps it on disk until the server has it.
 final class SupabaseUploader: Sendable {
     static let shared = SupabaseUploader()
 
     // MARK: - Configuration
 
-    private let supabase = SupabaseManager.shared
     private let storageBucket = "swing-motion"
+    /// A round of detections is tens of MB; past this the watch has been
+    /// offline for days, and new uploads are refused and reported.
+    private static let maxQueuedBytes = 200_000_000
+    private let work = DispatchQueue(label: "swing-uploads", qos: .utility)
+    private let outbox: UploadOutbox
+    private let monitor = NWPathMonitor()
 
     // MARK: - Pending Event
 
@@ -34,6 +41,8 @@ final class SupabaseUploader: Sendable {
         var gateReport: [String: [String: Double]]?
         /// How the watch was worn when the motion was recorded.
         let wear: WearFrame
+        /// Thresholds this detection was judged under.
+        let detectorConfig = DetectorConfig.snapshot
     }
 
     private struct State {
@@ -54,7 +63,133 @@ final class SupabaseUploader: Sendable {
 
     // MARK: - Init
 
-    private init() {}
+    private init() {
+        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("swing_uploads", isDirectory: true)
+        outbox = UploadOutbox(directory: dir, maxBytes: Self.maxQueuedBytes,
+                              send: { await Self.send($0, $1) }, report: { Self.report($0) })
+        monitor.pathUpdateHandler = { [outbox] path in
+            if path.status == .satisfied { outbox.flush() }
+        }
+        monitor.start(queue: work)
+    }
+
+    /// Try what is queued now: a session arrived or the app came to the front.
+    func flush() { outbox.flush() }
+
+    /// Whose upload this is. Signed out, it is still theirs and waits.
+    private func owner(_ event: String, _ detail: [String: AnyJSON] = [:]) -> String? {
+        if let id = SupabaseManager.lastUserId { return id }
+        ClientEventLogger.log(event, level: .error, detail: detail)
+        return nil
+    }
+
+    // MARK: - Sending
+
+    private static func send(_ item: UploadItem, _ body: Data) async -> UploadOutcome {
+        let supabase = SupabaseManager.shared
+        do { try await supabase.requireSession() } catch { return .retryLater(reason: "session: \(error)") }
+        // Its transport failures are this queue's to report, not `sdk.error`s.
+        return await SupabaseSync.$sendingQueuedWrite.withValue(true) {
+            do {
+                switch item.action {
+                case .file:
+                    _ = try await supabase.storage.from(item.target).upload(
+                        item.key, data: body,
+                        options: FileOptions(contentType: "text/csv", upsert: item.overwrite))
+                case .insert:
+                    try await supabase.from(item.target).insert(JSONDecoder().decode(AnyJSON.self, from: body)).execute()
+                case .update:
+                    try await supabase.from(item.target).update(JSONDecoder().decode(AnyJSON.self, from: body))
+                        .eq("id", value: item.key).execute()
+                }
+                return .sent
+            } catch {
+                let code = (error as? PostgrestError)?.code
+                // It names a round or stroke that is still on its way up.
+                if code == "23503", SupabaseSync.shared.hasPendingWrites { return .retryLater(reason: "\(error)") }
+                return UploadRefusal.outcome(
+                    databaseCode: code,
+                    status: (error as? StorageError)?.statusCode.flatMap { Int($0) }
+                        ?? (error as? HTTPError)?.response.statusCode,
+                    reason: "\(error)")
+            }
+        }
+    }
+
+    private static func report(_ event: UploadOutbox.Event) {
+        func detail(_ item: UploadItem, _ more: [String: AnyJSON] = [:]) -> [String: AnyJSON] {
+            item.detail.mapValues { .string($0) }.merging(more) { _, new in new }
+        }
+        switch event {
+        case let .finished(item, .sent):
+            ClientEventLogger.log("\(item.name).ok", detail: detail(item))
+        case let .finished(item, .alreadyThere):
+            // A resend after a lost answer, or the longer late 800Hz copy
+            // landing before the first one.
+            ClientEventLogger.log("\(item.name).alreadyStored", detail: detail(item))
+        case let .finished(item, .rejected(reason)), let .finished(item, .retryLater(reason)):
+            ClientEventLogger.log("\(item.name).failed", detail: detail(item, ["error": .string(reason)]))
+        case let .stuck(item, attempts, queued, reason):
+            ClientEventLogger.log("swing.upload.stuck", level: .error, detail: detail(item, [
+                "upload": .string(item.name), "attempts": .integer(attempts),
+                "queued": .integer(queued), "error": .string(reason)
+            ]))
+        case let .dropped(item, reason):
+            ClientEventLogger.log("swing.upload.dropped", level: .error, detail: detail(item, [
+                "upload": .string(item.name), "error": .string(reason)
+            ]))
+        case let .damaged(files):
+            ClientEventLogger.log("swing.upload.queue.damaged", level: .error, detail: ["files": .integer(files)])
+        }
+    }
+
+    // MARK: - Queueing (on `work`)
+
+    private static let rowEncoder: JSONEncoder = {
+        let e = JSONEncoder()
+        e.dateEncodingStrategy = .custom { date, encoder in
+            let f = ISO8601DateFormatter()
+            f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            var c = encoder.singleValueContainer()
+            try c.encode(f.string(from: date))
+        }
+        return e
+    }()
+
+    private func queue(_ action: UploadItem.Action, table: String, id: String = "", row: some Encodable,
+                       name: String, detail: [String: String]) {
+        do {
+            outbox.add(UploadItem(action: action, target: table, key: id, name: name, detail: detail),
+                       body: try Self.rowEncoder.encode(row))
+        } catch {
+            ClientEventLogger.log("\(name).encodeFailed", detail: ["error": .string("\(error)")])
+        }
+    }
+
+    private func queueFile(_ path: String, _ csv: String, name: String, overwrite: Bool = false,
+                           detail: [String: String]) {
+        outbox.add(UploadItem(action: .file, target: storageBucket, key: path, overwrite: overwrite,
+                              name: name, detail: detail), body: Data(csv.utf8))
+    }
+
+    private static func motionCSV(_ samples: [SwingDetectionManager.RecordedDataPoint]) -> String {
+        var csv = "SensorTime,UserAccelX,UserAccelY,UserAccelZ,UserAccelMag,RotationX,RotationY,RotationZ,RotationMag,GravityX,GravityY,GravityZ,Pitch,Roll,Yaw,MagAccuracy\n"
+        let f = { (v: Double) -> String in String(format: "%.4f", v) }
+        for dp in samples {
+            csv += "\(f(dp.sensorTime)),\(f(dp.userAccelX)),\(f(dp.userAccelY)),\(f(dp.userAccelZ)),\(f(dp.userAccelMag)),\(f(dp.rotationX)),\(f(dp.rotationY)),\(f(dp.rotationZ)),\(f(dp.rotationMag)),\(f(dp.gravityX)),\(f(dp.gravityY)),\(f(dp.gravityZ)),\(f(dp.pitch)),\(f(dp.roll)),\(f(dp.yaw)),\(dp.magAccuracy)\n"
+        }
+        return csv
+    }
+
+    private static func rawCSV(_ samples: [SwingDetectionManager.RawAccelDataPoint]) -> String {
+        var csv = "SensorTime,RawAccelX,RawAccelY,RawAccelZ,RawAccelMag\n"
+        let f = { (v: Double) -> String in String(format: "%.4f", v) }
+        for dp in samples {
+            csv += "\(f(dp.sensorTime)),\(f(dp.rawAccelX)),\(f(dp.rawAccelY)),\(f(dp.rawAccelZ)),\(f(dp.rawAccelMag))\n"
+        }
+        return csv
+    }
 
     private func motionStoragePath(eventId: UUID, userId: String) -> String {
         "\(userId)/\(eventId.uuidString).csv"
@@ -169,23 +304,10 @@ final class SupabaseUploader: Sendable {
             let label: String
             let confidence: String
         }
-        Task { [weak self] in
-            guard let self = self else { return }
-            do {
-                try await self.supabase
-                    .from("swing_events")
-                    .update(UpdateRow(label: "false_positive", confidence: "high"))
-                    .eq("id", value: eventId.uuidString)
-                    .execute()
-                ClientEventLogger.log("swing.update.falsePositive.ok", detail: [
-                    "eventId": .string(eventId.uuidString)
-                ])
-            } catch {
-                ClientEventLogger.log("swing.update.falsePositive.failed", detail: [
-                    "eventId": .string(eventId.uuidString),
-                    "error": .string("\(error)")
-                ])
-            }
+        work.async {
+            self.queue(.update, table: "swing_events", id: eventId.uuidString,
+                       row: UpdateRow(label: "false_positive", confidence: "high"),
+                       name: "swing.update.falsePositive", detail: ["eventId": eventId.uuidString])
         }
     }
 
@@ -209,24 +331,10 @@ final class SupabaseUploader: Sendable {
             let confidence: String
             let not_a_stroke_reason: String
         }
-        Task { [weak self] in
-            guard let self = self else { return }
-            do {
-                try await self.supabase
-                    .from("swing_events")
-                    .update(UpdateRow(label: "positive", confidence: "high",
-                                      not_a_stroke_reason: "practice"))
-                    .eq("id", value: eventId.uuidString)
-                    .execute()
-                ClientEventLogger.log("swing.update.practice.ok", detail: [
-                    "eventId": .string(eventId.uuidString)
-                ])
-            } catch {
-                ClientEventLogger.log("swing.update.practice.failed", detail: [
-                    "eventId": .string(eventId.uuidString),
-                    "error": .string("\(error)")
-                ])
-            }
+        work.async {
+            self.queue(.update, table: "swing_events", id: eventId.uuidString,
+                       row: UpdateRow(label: "positive", confidence: "high", not_a_stroke_reason: "practice"),
+                       name: "swing.update.practice", detail: ["eventId": eventId.uuidString])
         }
     }
 
@@ -252,42 +360,18 @@ final class SupabaseUploader: Sendable {
         clubType: String?
     ) {
         guard !rejections.isEmpty else { return }
-        guard let userId = WatchAuthSession.shared.currentUserId else {
-            ClientEventLogger.log("falseNeg.upload.bail.noAuth", detail: [
-                "candidateCount": .integer(rejections.count)
-            ])
-            return
-        }
+        guard let userId = owner("falseNeg.upload.bail.noAuth", ["candidateCount": .integer(rejections.count)]) else { return }
         let groupId = UUID()
-        let wear = recordedWear
+        let wear = recordedWear, config = DetectorConfig.snapshot
         ClientEventLogger.log("falseNeg.upload.start", detail: [
             "groupId": .string(groupId.uuidString),
             "candidateCount": .integer(rejections.count),
             "strokeId": strokeId.map { .string($0.uuidString) } ?? .null
         ])
-        Task { [weak self] in
-            guard let self else { return }
-            // Candidates FK-reference the group row; without it they'd all
-            // fail anyway, so bail on the whole batch.
-            guard await self.insertFalseNegativeGroup(
-                groupId: groupId, userId: userId,
-                roundId: roundId, strokeId: strokeId,
-                holeNumber: holeNumber, candidateCount: rejections.count,
-                wear: wear
-            ) else { return }
-            for (index, rejected) in rejections.enumerated() {
-                // Skip the CSV when its DB row didn't land — orphaned
-                // Storage objects are invisible to the labeling pipeline.
-                let inserted = await self.insertFalseNegativeCandidate(
-                    groupId: groupId, userId: userId,
-                    position: index, rejected: rejected, clubType: clubType
-                )
-                if inserted {
-                    await self.uploadFalseNegativeCSV(
-                        groupId: groupId, userId: userId, position: index, rejected: rejected
-                    )
-                }
-            }
+        work.async {
+            self.queueFalseNegativeGroup(groupId: groupId, userId: userId, roundId: roundId, strokeId: strokeId,
+                                         holeNumber: holeNumber, candidateCount: rejections.count, wear: wear)
+            self.queueCandidates(rejections, groupId: groupId, userId: userId, clubType: clubType, config: config)
         }
     }
 
@@ -306,7 +390,7 @@ final class SupabaseUploader: Sendable {
         let crown: String
     }
 
-    private func insertFalseNegativeGroup(
+    private func queueFalseNegativeGroup(
         groupId: UUID, userId: String,
         roundId: UUID?, strokeId: UUID?,
         holeNumber: Int?, candidateCount: Int,
@@ -315,7 +399,7 @@ final class SupabaseUploader: Sendable {
         storagePath: String? = nil,
         testSessionId: UUID? = nil,
         windowSeconds: Double? = nil
-    ) async -> Bool {
+    ) {
         let row = FalseNegativeGroupRow(
             id: groupId.uuidString,
             user_id: userId,
@@ -330,18 +414,8 @@ final class SupabaseUploader: Sendable {
             wrist: Self.column(wear.wrist),
             crown: Self.column(wear.crown)
         )
-        do {
-            try await supabase.from("false_negative_groups").insert(row).execute()
-            ClientEventLogger.log("falseNeg.group.inserted", detail: [
-                "groupId": .string(groupId.uuidString)
-            ])
-            return true
-        } catch {
-            ClientEventLogger.log("falseNeg.group.failed", detail: [
-                "error": .string("\(error)")
-            ])
-            return false
-        }
+        queue(.insert, table: "false_negative_groups", row: row, name: "falseNeg.group",
+              detail: ["groupId": groupId.uuidString])
     }
 
     // MARK: - Lookback Capture ("Missed It")
@@ -378,14 +452,9 @@ final class SupabaseUploader: Sendable {
             ClientEventLogger.log("lookback.upload.bail.noMotion")
             return
         }
-        guard let userId = WatchAuthSession.shared.currentUserId else {
-            ClientEventLogger.log("lookback.upload.bail.noAuth", detail: [
-                "sampleCount": .integer(motionSlice.count)
-            ])
-            return
-        }
+        guard let userId = owner("lookback.upload.bail.noAuth", ["sampleCount": .integer(motionSlice.count)]) else { return }
         let storagePath = "\(userId)/lookback/\(groupId.uuidString)/window.csv"
-        let wear = recordedWear
+        let wear = recordedWear, config = DetectorConfig.snapshot
         ClientEventLogger.log("lookback.upload.start", detail: [
             "groupId": .string(groupId.uuidString),
             "sampleCount": .integer(motionSlice.count),
@@ -393,96 +462,20 @@ final class SupabaseUploader: Sendable {
             "candidateCount": .integer(rejections.count),
             "windowSeconds": .double(windowSeconds)
         ])
-        Task { [weak self] in
-            guard let self else { return }
-            guard await self.insertFalseNegativeGroup(
-                groupId: groupId, userId: userId,
-                roundId: roundId, strokeId: nil,
-                holeNumber: holeNumber, candidateCount: rejections.count,
-                wear: wear, captureReason: "lookback", storagePath: storagePath,
-                testSessionId: testSessionId, windowSeconds: windowSeconds
-            ) else { return }
-
-            await self.uploadLookbackCSV(
-                storagePath: storagePath, motionSlice: motionSlice
-            )
+        work.async {
+            self.queueFalseNegativeGroup(groupId: groupId, userId: userId, roundId: roundId, strokeId: nil,
+                                         holeNumber: holeNumber, candidateCount: rejections.count,
+                                         wear: wear, captureReason: "lookback", storagePath: storagePath,
+                                         testSessionId: testSessionId, windowSeconds: windowSeconds)
+            let ids = ["groupId": groupId.uuidString]
+            self.queueFile(storagePath, Self.motionCSV(motionSlice), name: "lookback.csv", detail: ids)
             if !rawAccelSlice.isEmpty {
-                await self.uploadLookbackRawCSV(
-                    storagePath: "\(userId)/lookback/\(groupId.uuidString)/window_raw.csv",
-                    rawAccelSlice: rawAccelSlice
-                )
+                self.queueFile("\(userId)/lookback/\(groupId.uuidString)/window_raw.csv", Self.rawCSV(rawAccelSlice),
+                               name: "lookback.rawCsv", detail: ids)
             }
             // Rejections inside the window, as ordinary candidates — same
             // schema and same downstream tooling as a manual-add group.
-            for (index, rejected) in rejections.enumerated() {
-                let inserted = await self.insertFalseNegativeCandidate(
-                    groupId: groupId, userId: userId,
-                    position: index, rejected: rejected, clubType: clubType
-                )
-                if inserted {
-                    await self.uploadFalseNegativeCSV(
-                        groupId: groupId, userId: userId, position: index, rejected: rejected
-                    )
-                }
-            }
-            ClientEventLogger.log("lookback.upload.done", detail: [
-                "groupId": .string(groupId.uuidString)
-            ])
-        }
-    }
-
-    private func uploadLookbackCSV(
-        storagePath: String, motionSlice: [SwingDetectionManager.RecordedDataPoint]
-    ) async {
-        var csv = "SensorTime,UserAccelX,UserAccelY,UserAccelZ,UserAccelMag,RotationX,RotationY,RotationZ,RotationMag,GravityX,GravityY,GravityZ,Pitch,Roll,Yaw,MagAccuracy\n"
-        let f = { (v: Double) -> String in String(format: "%.4f", v) }
-        for dp in motionSlice {
-            csv += "\(f(dp.sensorTime)),\(f(dp.userAccelX)),\(f(dp.userAccelY)),\(f(dp.userAccelZ)),\(f(dp.userAccelMag)),\(f(dp.rotationX)),\(f(dp.rotationY)),\(f(dp.rotationZ)),\(f(dp.rotationMag)),\(f(dp.gravityX)),\(f(dp.gravityY)),\(f(dp.gravityZ)),\(f(dp.pitch)),\(f(dp.roll)),\(f(dp.yaw)),\(dp.magAccuracy)\n"
-        }
-        guard let data = csv.data(using: .utf8) else {
-            ClientEventLogger.log("lookback.csv.encodeFailed", detail: [
-                "storagePath": .string(storagePath)
-            ])
-            return
-        }
-        do {
-            _ = try await supabase.storage
-                .from(storageBucket)
-                .upload(storagePath, data: data, options: FileOptions(contentType: "text/csv"))
-            ClientEventLogger.log("lookback.csv.ok", detail: [
-                "storagePath": .string(storagePath),
-                "sampleCount": .integer(motionSlice.count)
-            ])
-        } catch {
-            ClientEventLogger.log("lookback.csv.failed", detail: [
-                "storagePath": .string(storagePath),
-                "error": .string("\(error)")
-            ])
-        }
-    }
-
-    private func uploadLookbackRawCSV(
-        storagePath: String, rawAccelSlice: [SwingDetectionManager.RawAccelDataPoint]
-    ) async {
-        var csv = "SensorTime,RawAccelX,RawAccelY,RawAccelZ,RawAccelMag\n"
-        let f = { (v: Double) -> String in String(format: "%.4f", v) }
-        for dp in rawAccelSlice {
-            csv += "\(f(dp.sensorTime)),\(f(dp.rawAccelX)),\(f(dp.rawAccelY)),\(f(dp.rawAccelZ)),\(f(dp.rawAccelMag))\n"
-        }
-        guard let data = csv.data(using: .utf8) else { return }
-        do {
-            _ = try await supabase.storage
-                .from(storageBucket)
-                .upload(storagePath, data: data, options: FileOptions(contentType: "text/csv"))
-            ClientEventLogger.log("lookback.rawCsv.ok", detail: [
-                "storagePath": .string(storagePath),
-                "sampleCount": .integer(rawAccelSlice.count)
-            ])
-        } catch {
-            ClientEventLogger.log("lookback.rawCsv.failed", detail: [
-                "storagePath": .string(storagePath),
-                "error": .string("\(error)")
-            ])
+            self.queueCandidates(rejections, groupId: groupId, userId: userId, clubType: clubType, config: config)
         }
     }
 
@@ -505,39 +498,23 @@ final class SupabaseUploader: Sendable {
     /// while it is active is linked to it via `linkNote`. Kept off the swing
     /// tables because round swings never carry one.
     func createTestNote(id: UUID, sessionId: UUID?, text: String) {
-        guard let userId = WatchAuthSession.shared.currentUserId else { return }
-        Task { [weak self] in
-            guard let self else { return }
-            do {
-                try await self.supabase.from("swing_test_notes")
-                    .insert(TestNoteRow(id: id.uuidString, user_id: userId,
-                                        test_session_id: sessionId?.uuidString, text: text))
-                    .execute()
-                ClientEventLogger.log("swingTest.note.created", detail: ["noteId": .string(id.uuidString)])
-            } catch {
-                ClientEventLogger.log("swingTest.note.failed", detail: ["error": .string("\(error)")])
-            }
+        guard let userId = owner("swingTest.note.bail.noAuth") else { return }
+        let row = TestNoteRow(id: id.uuidString, user_id: userId, test_session_id: sessionId?.uuidString, text: text)
+        work.async {
+            self.queue(.insert, table: "swing_test_notes", row: row, name: "swingTest.note",
+                       detail: ["noteId": id.uuidString])
         }
     }
 
     /// Link an event to the active note. `kind` is "swing_event" (a detection —
     /// a later false-positive mark flips the same row) or "miss" (a lookback
-    /// group). Fire-and-forget; the link is a soft reference so ordering
-    /// against the event's own insert does not matter.
+    /// group).
     func linkNote(noteId: UUID, kind: String, eventId: UUID) {
-        guard let userId = WatchAuthSession.shared.currentUserId else { return }
-        Task { [weak self] in
-            guard let self else { return }
-            do {
-                try await self.supabase.from("swing_test_note_events")
-                    .insert(TestNoteLinkRow(note_id: noteId.uuidString, event_kind: kind,
-                                            event_id: eventId.uuidString, user_id: userId))
-                    .execute()
-            } catch {
-                ClientEventLogger.log("swingTest.note.link.failed", detail: [
-                    "kind": .string(kind), "eventId": .string(eventId.uuidString),
-                    "error": .string("\(error)")])
-            }
+        guard let userId = owner("swingTest.note.bail.noAuth") else { return }
+        let row = TestNoteLinkRow(note_id: noteId.uuidString, event_kind: kind, event_id: eventId.uuidString, user_id: userId)
+        work.async {
+            self.queue(.insert, table: "swing_test_note_events", row: row, name: "swingTest.note.link",
+                       detail: ["kind": kind, "eventId": eventId.uuidString])
         }
     }
 
@@ -556,31 +533,12 @@ final class SupabaseUploader: Sendable {
         let lookback_count: Int
     }
 
-    /// Insert the session row. Best-effort: `swing_events.test_session_id` is a
-    /// soft reference (matching the `stroke_id` precedent in 00030), so a
-    /// detection in the first moments of a session is never lost to a session
-    /// row that hasn't landed yet.
     func createTestSession(id: UUID) {
-        guard let userId = WatchAuthSession.shared.currentUserId else {
-            ClientEventLogger.log("swingTest.session.bail.noAuth")
-            return
-        }
-        Task { [weak self] in
-            guard let self else { return }
-            do {
-                try await self.supabase.from("swing_test_sessions")
-                    .insert(TestSessionRow(id: id.uuidString, user_id: userId,
-                                           detection_mode: "unifDetect"))
-                    .execute()
-                ClientEventLogger.log("swingTest.session.created", detail: [
-                    "sessionId": .string(id.uuidString)
-                ])
-            } catch {
-                ClientEventLogger.log("swingTest.session.failed", detail: [
-                    "sessionId": .string(id.uuidString),
-                    "error": .string("\(error)")
-                ])
-            }
+        guard let userId = owner("swingTest.session.bail.noAuth") else { return }
+        let row = TestSessionRow(id: id.uuidString, user_id: userId, detection_mode: "unifDetect")
+        work.async {
+            self.queue(.insert, table: "swing_test_sessions", row: row, name: "swingTest.session",
+                       detail: ["sessionId": id.uuidString])
         }
     }
 
@@ -588,34 +546,16 @@ final class SupabaseUploader: Sendable {
     /// so a session can be checked against its rows without assuming every
     /// upload landed.
     func endTestSession(id: UUID, detected: Int, falsePositives: Int, lookbacks: Int) {
-        Task { [weak self] in
-            guard let self else { return }
-            do {
-                try await self.supabase.from("swing_test_sessions")
-                    .update(TestSessionEndRow(
-                        ended_at: ISO8601DateFormatter().string(from: Date()),
-                        detected_count: detected,
-                        false_positive_count: falsePositives,
-                        lookback_count: lookbacks
-                    ))
-                    .eq("id", value: id.uuidString)
-                    .execute()
-                ClientEventLogger.log("swingTest.session.ended", detail: [
-                    "sessionId": .string(id.uuidString),
-                    "detected": .integer(detected),
-                    "falsePositives": .integer(falsePositives),
-                    "lookbacks": .integer(lookbacks)
-                ])
-            } catch {
-                ClientEventLogger.log("swingTest.session.end.failed", detail: [
-                    "sessionId": .string(id.uuidString),
-                    "error": .string("\(error)")
-                ])
-            }
+        let row = TestSessionEndRow(ended_at: ISO8601DateFormatter().string(from: Date()), detected_count: detected,
+                                    false_positive_count: falsePositives, lookback_count: lookbacks)
+        work.async {
+            self.queue(.update, table: "swing_test_sessions", id: id.uuidString, row: row, name: "swingTest.session.end",
+                       detail: ["sessionId": id.uuidString])
         }
     }
 
     private struct FalseNegativeCandidateRow: Encodable {
+        let id: String
         let group_id: String
         let user_id: String
         let position_in_group: Int
@@ -639,10 +579,27 @@ final class SupabaseUploader: Sendable {
         let detector_config: [String: Double]?
     }
 
-    private func insertFalseNegativeCandidate(
+    /// Each candidate's row, then its motion.
+    private func queueCandidates(_ rejections: [SwingDetectionManager.RejectedShape], groupId: UUID, userId: String,
+                                 clubType: String?, config: [String: Double]) {
+        for (position, rejected) in rejections.enumerated() {
+            let path = "\(userId)/false_negatives/\(groupId.uuidString)/\(position).csv"
+            let ids = ["groupId": groupId.uuidString, "position": "\(position)"]
+            queue(.insert, table: "false_negative_candidates",
+                  row: candidateRow(groupId: groupId, userId: userId, position: position, rejected: rejected,
+                                    clubType: clubType, storagePath: path, config: config),
+                  name: "falseNeg.candidate", detail: ids)
+            if !rejected.motionSlice.isEmpty {
+                queueFile(path, Self.motionCSV(rejected.motionSlice), name: "falseNeg.csv", detail: ids)
+            }
+        }
+    }
+
+    private func candidateRow(
         groupId: UUID, userId: String, position: Int,
-        rejected: SwingDetectionManager.RejectedShape, clubType: String?
-    ) async -> Bool {
+        rejected: SwingDetectionManager.RejectedShape, clubType: String?,
+        storagePath: String, config: [String: Double]
+    ) -> FalseNegativeCandidateRow {
         let shape = rejected.shape
         let gate = rejected.gate
         let bsRotMag = sqrt(
@@ -651,8 +608,8 @@ final class SupabaseUploader: Sendable {
             shape.bsPeakRotZ * shape.bsPeakRotZ
         )
         let fsBsRatio = bsRotMag > 0.0001 ? shape.fsPeakRotMag / bsRotMag : nil
-        let storagePath = "\(userId)/false_negatives/\(groupId.uuidString)/\(position).csv"
-        let row = FalseNegativeCandidateRow(
+        return FalseNegativeCandidateRow(
+            id: UUID().uuidString,
             group_id: groupId.uuidString,
             user_id: userId,
             position_in_group: position,
@@ -673,79 +630,37 @@ final class SupabaseUploader: Sendable {
             club_type: clubType,
             detection_mode: "unifDetect",
             storage_path: storagePath,
-            detector_config: await DetectorConfig.shared.snapshot
+            detector_config: config
         )
-        do {
-            try await supabase.from("false_negative_candidates").insert(row).execute()
-            return true
-        } catch {
-            ClientEventLogger.log("falseNeg.candidate.failed", detail: [
-                "groupId": .string(groupId.uuidString),
-                "position": .integer(position),
-                "error": .string("\(error)")
-            ])
-            return false
-        }
     }
-
-    private func uploadFalseNegativeCSV(
-        groupId: UUID, userId: String, position: Int,
-        rejected: SwingDetectionManager.RejectedShape
-    ) async {
-        guard !rejected.motionSlice.isEmpty else { return }
-        let storagePath = "\(userId)/false_negatives/\(groupId.uuidString)/\(position).csv"
-        var csv = "SensorTime,UserAccelX,UserAccelY,UserAccelZ,UserAccelMag,RotationX,RotationY,RotationZ,RotationMag,GravityX,GravityY,GravityZ,Pitch,Roll,Yaw,MagAccuracy\n"
-        let f = { (v: Double) -> String in String(format: "%.4f", v) }
-        for dp in rejected.motionSlice {
-            csv += "\(f(dp.sensorTime)),\(f(dp.userAccelX)),\(f(dp.userAccelY)),\(f(dp.userAccelZ)),\(f(dp.userAccelMag)),\(f(dp.rotationX)),\(f(dp.rotationY)),\(f(dp.rotationZ)),\(f(dp.rotationMag)),\(f(dp.gravityX)),\(f(dp.gravityY)),\(f(dp.gravityZ)),\(f(dp.pitch)),\(f(dp.roll)),\(f(dp.yaw)),\(dp.magAccuracy)\n"
-        }
-        guard let csvData = csv.data(using: .utf8) else {
-            ClientEventLogger.log("falseNeg.csv.encodeFailed", detail: [
-                "storagePath": .string(storagePath)
-            ])
-            return
-        }
-        do {
-            _ = try await supabase.storage
-                .from(storageBucket)
-                .upload(storagePath, data: csvData, options: FileOptions(contentType: "text/csv"))
-        } catch {
-            ClientEventLogger.log("falseNeg.csv.failed", detail: [
-                "storagePath": .string(storagePath),
-                "error": .string("\(error)")
-            ])
-        }
-    }
-
 
     // MARK: - Upload
 
+    /// The recording, then the row that names it, then the 800Hz slice.
     private func upload(event: PendingEvent) {
-        let eventCopy = event
-        guard let userId = WatchAuthSession.shared.currentUserId else {
-            ClientEventLogger.log("swing.upload.bail.noAuth", detail: [
-                "eventId": .string(eventCopy.id.uuidString),
-                "label": .string(eventCopy.label),
-                "confidence": .string(eventCopy.confidence)
-            ])
-            dprint("⌚ [SupabaseUploader] Drop event \(eventCopy.id.uuidString) — not signed in")
-            return
-        }
+        let ids = ["eventId": event.id.uuidString]
+        guard let userId = owner("swing.upload.bail.noAuth", ids.mapValues { .string($0) }) else { return }
         ClientEventLogger.log("swing.upload.start", detail: [
-            "eventId": .string(eventCopy.id.uuidString),
-            "label": .string(eventCopy.label),
-            "confidence": .string(eventCopy.confidence),
-            "motionSampleCount": .integer(eventCopy.motionSlice.count),
-            "rawAccelSampleCount": .integer(eventCopy.rawAccelSlice.count)
+            "eventId": .string(event.id.uuidString),
+            "label": .string(event.label),
+            "confidence": .string(event.confidence),
+            "motionSampleCount": .integer(event.motionSlice.count),
+            "rawAccelSampleCount": .integer(event.rawAccelSlice.count)
         ])
-        Task { [weak self] in
-            guard let self = self else { return }
-            let storagePath = await self.uploadMotionCSV(event: eventCopy, userId: userId)
-            let metadataOK = await self.uploadMetadata(event: eventCopy, userId: userId, storagePath: storagePath)
-            // Don't upload the raw CSV if its DB row never landed — that
-            // leaves orphaned Storage objects with no swing_events row.
-            if metadataOK {
-                await self.uploadRawAccelCSV(event: eventCopy, userId: userId)
+        work.async {
+            let storagePath = event.motionSlice.isEmpty ? nil : self.motionStoragePath(eventId: event.id, userId: userId)
+            if let storagePath {
+                self.queueFile(storagePath, Self.motionCSV(event.motionSlice), name: "swing.upload.motion",
+                               detail: ids.merging(["sampleCount": "\(event.motionSlice.count)"]) { $1 })
+            } else {
+                ClientEventLogger.log("swing.upload.bail.noMotion", detail: ids.mapValues { .string($0) })
+            }
+            self.queue(.insert, table: "swing_events", row: self.swingEventRow(event, storagePath: storagePath),
+                       name: "swing.upload.metadata", detail: ids.merging(["label": event.label]) { $1 })
+            if !event.rawAccelSlice.isEmpty {
+                self.queueFile(self.rawAccelStoragePath(eventId: event.id, userId: userId), Self.rawCSV(event.rawAccelSlice),
+                               name: "swing.upload.raw",
+                               detail: ids.merging(["sampleCount": "\(event.rawAccelSlice.count)"]) { $1 })
             }
         }
     }
@@ -780,12 +695,11 @@ final class SupabaseUploader: Sendable {
         let crown: String
     }
 
-    @discardableResult
-    private func uploadMetadata(event: PendingEvent, userId: String, storagePath: String?) async -> Bool {
+    private func swingEventRow(_ event: PendingEvent, storagePath: String?) -> SwingEventRow {
         let meta = event.metadata
         let rowLabel = storagePath != nil ? event.label : nil
         let rowConfidence = storagePath != nil ? event.confidence : nil
-        let row = SwingEventRow(
+        return SwingEventRow(
             id: event.id.uuidString,
             // The detector's own verdict, not the club. These both carried
             // `clubType` since the table was created, so no row on file records
@@ -809,84 +723,11 @@ final class SupabaseUploader: Sendable {
             detection_mode: "unifDetect",
             storage_path: storagePath,
             test_session_id: event.testSessionId?.uuidString,
-            detector_config: await DetectorConfig.shared.snapshot,
+            detector_config: event.detectorConfig,
             gate_report: event.gateReport,
             wrist: Self.column(event.wear.wrist),
             crown: Self.column(event.wear.crown)
         )
-        do {
-            try await supabase.from("swing_events").insert(row).execute()
-            ClientEventLogger.log("swing.upload.metadata.ok", detail: [
-                "eventId": .string(event.id.uuidString),
-                "storagePath": storagePath != nil ? .string(storagePath!) : .null,
-                "label": rowLabel != nil ? .string(rowLabel!) : .null,
-                "confidence": rowConfidence != nil ? .string(rowConfidence!) : .null
-            ])
-            dprint("⌚ [SupabaseUploader] metadata(\(event.label)/\(event.confidence)) uploaded")
-            return true
-        } catch {
-            ClientEventLogger.log("swing.upload.metadata.failed", detail: [
-                "eventId": .string(event.id.uuidString),
-                "storagePath": storagePath != nil ? .string(storagePath!) : .null,
-                "label": rowLabel != nil ? .string(rowLabel!) : .null,
-                "confidence": rowConfidence != nil ? .string(rowConfidence!) : .null,
-                "error": .string("\(error)")
-            ])
-            dprint("⌚ [SupabaseUploader] metadata upload failed: \(error)")
-            return false
-        }
-    }
-
-    private func uploadMotionCSV(event: PendingEvent, userId: String) async -> String? {
-        guard !event.motionSlice.isEmpty else {
-            ClientEventLogger.log("swing.upload.bail.noMotion", detail: [
-                "eventId": .string(event.id.uuidString),
-                "label": .string(event.label),
-                "confidence": .string(event.confidence),
-                "motionSampleCount": .integer(event.motionSlice.count),
-                "rawAccelSampleCount": .integer(event.rawAccelSlice.count)
-            ])
-            dprint("⌚ [SupabaseUploader] No motion data to upload for \(event.id.uuidString)")
-            return nil
-        }
-        let storagePath = motionStoragePath(eventId: event.id, userId: userId)
-        var csv = "SensorTime,UserAccelX,UserAccelY,UserAccelZ,UserAccelMag,RotationX,RotationY,RotationZ,RotationMag,GravityX,GravityY,GravityZ,Pitch,Roll,Yaw,MagAccuracy\n"
-        let f = { (v: Double) -> String in String(format: "%.4f", v) }
-        for dp in event.motionSlice {
-            csv += "\(f(dp.sensorTime)),\(f(dp.userAccelX)),\(f(dp.userAccelY)),\(f(dp.userAccelZ)),\(f(dp.userAccelMag)),\(f(dp.rotationX)),\(f(dp.rotationY)),\(f(dp.rotationZ)),\(f(dp.rotationMag)),\(f(dp.gravityX)),\(f(dp.gravityY)),\(f(dp.gravityZ)),\(f(dp.pitch)),\(f(dp.roll)),\(f(dp.yaw)),\(dp.magAccuracy)\n"
-        }
-        guard let csvData = csv.data(using: .utf8) else {
-            ClientEventLogger.log("swing.upload.motion.encodeFailed", detail: [
-                "eventId": .string(event.id.uuidString),
-                "label": .string(event.label),
-                "confidence": .string(event.confidence),
-                "motionSampleCount": .integer(event.motionSlice.count),
-                "rawAccelSampleCount": .integer(event.rawAccelSlice.count)
-            ])
-            dprint("⌚ [SupabaseUploader] Failed to encode motion CSV for \(event.id.uuidString)")
-            return nil
-        }
-        do {
-            _ = try await supabase.storage
-                .from(storageBucket)
-                .upload(storagePath, data: csvData, options: FileOptions(contentType: "text/csv"))
-            ClientEventLogger.log("swing.upload.motion.ok", detail: [
-                "eventId": .string(event.id.uuidString),
-                "storagePath": .string(storagePath),
-                "sampleCount": .integer(event.motionSlice.count)
-            ])
-            dprint("⌚ [SupabaseUploader] motionCSV(\(event.motionSlice.count) samples) uploaded")
-            return storagePath
-        } catch {
-            ClientEventLogger.log("swing.upload.motion.failed", detail: [
-                "eventId": .string(event.id.uuidString),
-                "storagePath": .string(storagePath),
-                "motionSampleCount": .integer(event.motionSlice.count),
-                "error": .string("\(error)")
-            ])
-            dprint("⌚ [SupabaseUploader] motionCSV upload failed: \(error)")
-            return nil
-        }
     }
 
     /// Upload (or replace) an event's 800Hz CSV after the fact.
@@ -905,66 +746,11 @@ final class SupabaseUploader: Sendable {
     /// the first (short) upload may already occupy the path.
     func uploadRawAccelLate(eventId: UUID, slice: [SwingDetectionManager.RawAccelDataPoint]) {
         guard !slice.isEmpty else { return }
-        guard let userId = WatchAuthSession.shared.currentUserId else { return }
-        let storagePath = rawAccelStoragePath(eventId: eventId, userId: userId)
-        var csv = "SensorTime,RawAccelX,RawAccelY,RawAccelZ,RawAccelMag\n"
-        let f = { (v: Double) -> String in String(format: "%.4f", v) }
-        for dp in slice {
-            csv += "\(f(dp.sensorTime)),\(f(dp.rawAccelX)),\(f(dp.rawAccelY)),\(f(dp.rawAccelZ)),\(f(dp.rawAccelMag))\n"
-        }
-        guard let data = csv.data(using: .utf8) else { return }
-        Task { [weak self] in
-            guard let self else { return }
-            do {
-                _ = try await self.supabase.storage
-                    .from(self.storageBucket)
-                    .upload(storagePath, data: data,
-                            options: FileOptions(contentType: "text/csv", upsert: true))
-                ClientEventLogger.log("swing.upload.rawLate.ok", detail: [
-                    "eventId": .string(eventId.uuidString),
-                    "sampleCount": .integer(slice.count)
-                ])
-            } catch {
-                ClientEventLogger.log("swing.upload.rawLate.failed", detail: [
-                    "eventId": .string(eventId.uuidString),
-                    "error": .string("\(error)")
-                ])
-            }
-        }
-    }
-
-    private func uploadRawAccelCSV(event: PendingEvent, userId: String) async {
-        guard !event.rawAccelSlice.isEmpty else { return }
-        let storagePath = rawAccelStoragePath(eventId: event.id, userId: userId)
-        var csv = "SensorTime,RawAccelX,RawAccelY,RawAccelZ,RawAccelMag\n"
-        let f = { (v: Double) -> String in String(format: "%.4f", v) }
-        for dp in event.rawAccelSlice {
-            csv += "\(f(dp.sensorTime)),\(f(dp.rawAccelX)),\(f(dp.rawAccelY)),\(f(dp.rawAccelZ)),\(f(dp.rawAccelMag))\n"
-        }
-        guard let csvData = csv.data(using: .utf8) else {
-            ClientEventLogger.log("swing.upload.raw.encodeFailed", detail: [
-                "eventId": .string(event.id.uuidString)
-            ])
-            return
-        }
-        do {
-            _ = try await supabase.storage
-                .from(storageBucket)
-                .upload(storagePath, data: csvData, options: FileOptions(contentType: "text/csv"))
-            ClientEventLogger.log("swing.upload.raw.ok", detail: [
-                "eventId": .string(event.id.uuidString),
-                "storagePath": .string(storagePath),
-                "sampleCount": .integer(event.rawAccelSlice.count)
-            ])
-            dprint("⌚ [SupabaseUploader] rawAccelCSV(\(event.rawAccelSlice.count) samples) uploaded")
-        } catch {
-            let status = (error as? StorageError)?.statusCode
-            ClientEventLogger.log(RawAccelUploadEvent.name(storageStatusCode: status), detail: [
-                "eventId": .string(event.id.uuidString),
-                "storagePath": .string(storagePath),
-                "error": .string("\(error)")
-            ])
-            dprint("⌚ [SupabaseUploader] rawAccelCSV upload failed: \(error)")
+        guard let userId = owner("swing.upload.bail.noAuth", ["eventId": .string(eventId.uuidString)]) else { return }
+        work.async {
+            self.queueFile(self.rawAccelStoragePath(eventId: eventId, userId: userId), Self.rawCSV(slice),
+                           name: "swing.upload.rawLate", overwrite: true,
+                           detail: ["eventId": eventId.uuidString, "sampleCount": "\(slice.count)"])
         }
     }
 }

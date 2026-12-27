@@ -395,7 +395,7 @@ extension WatchConnectivityManager: WCSessionDelegate {
         switch received {
         case .holeDetectionData(let data):
             // Hole detection data (iPhone → Watch)
-            guard let detectionData = try? JSONDecoder().decode(CourseHoleDetectionData.self, from: data) else { return }
+            guard let detectionData = decoded(CourseHoleDetectionData.self, from: data) else { return }
             DispatchQueue.main.async {
                 self.onReceiveHoleDetectionData?(detectionData)
             }
@@ -406,7 +406,7 @@ extension WatchConnectivityManager: WCSessionDelegate {
 
         case .holeFilterSettings(let data):
             // Hole filter settings (Watch → iPhone)
-            guard let settings = try? JSONDecoder().decode(HoleDetectionFilterSettings.self, from: data) else { return }
+            guard let settings = decoded(HoleDetectionFilterSettings.self, from: data) else { return }
             DispatchQueue.main.async {
                 self.onReceiveHoleFilterSettings?(settings)
             }
@@ -497,13 +497,13 @@ extension WatchConnectivityManager: WCSessionDelegate {
 
         // Hole detection data
         if let data = value(.holeDetectionData) as? Data,
-           let detectionData = try? JSONDecoder().decode(CourseHoleDetectionData.self, from: data) {
+           let detectionData = decoded(CourseHoleDetectionData.self, from: data) {
             DispatchQueue.main.async { self.onReceiveHoleDetectionData?(detectionData) }
         }
 
         // Hole filter settings
         if let data = value(.holeFilterSettings) as? Data,
-           let settings = try? JSONDecoder().decode(HoleDetectionFilterSettings.self, from: data) {
+           let settings = decoded(HoleDetectionFilterSettings.self, from: data) {
             DispatchQueue.main.async { self.onReceiveHoleFilterSettings?(settings) }
         }
 
@@ -577,7 +577,7 @@ extension WatchConnectivityManager: WCSessionDelegate {
     #if os(watchOS)
     /// Empty data is the phone's sign-out sentinel.
     private func receiveAuthSessionData(_ data: Data) {
-        let session = data.isEmpty ? nil : try? JSONDecoder().decode(AuthSession.self, from: data)
+        let session = data.isEmpty ? nil : decoded(AuthSession.self, from: data)
         if !data.isEmpty && session == nil { return }
         DispatchQueue.main.async {
             WatchAuthSession.shared.receiveFromPhone(session)
@@ -722,4 +722,15 @@ extension WatchConnectivityManager: WCSessionDelegate {
         session.activate()
     }
     #endif
+}
+
+/// Decodes a payload from the other device; one that doesn't decode is reported,
+/// since the message it came in is gone.
+private func decoded<T: Decodable>(_ type: T.Type, from data: Data) -> T? {
+    do { return try JSONDecoder().decode(type, from: data) } catch {
+        ClientEventLogger.log("wc.payload.decode.failed", detail: [
+            "type": .string("\(type)"), "error": .string("\(error)")
+        ])
+        return nil
+    }
 }

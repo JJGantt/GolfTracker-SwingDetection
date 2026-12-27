@@ -11,7 +11,7 @@ struct HolePlayView: View {
     @Environment(\.dismiss) private var dismiss
 
     // MARK: - Core State
-    @StateObject var locationManager = LocationManager()
+    @ObservedObject var locationManager = LocationManager.shared
     /// Set only when the screen was opened on a hole to look at it (a round's
     /// detail), and moved by Previous/Next there. Nil in play, where the hole
     /// on screen is the round's `currentHoleNumber` (the value both devices
@@ -346,7 +346,9 @@ struct HolePlayView: View {
             #endif
             .toolbar(isAddingHole ? .hidden : .automatic, for: .navigationBar)
             .onChange(of: isAddingHole) { _, newValue in
-                if !newValue && currentCourse.holes.isEmpty, let r = activeRound {
+                if !newValue, let r = currentRound,
+                   EmptyRoundRule.mayDiscard(roundHoles: r.holes.count, strokes: r.strokes.count,
+                                             courseHoles: currentCourse.holes.count) {
                     store.deleteRound(r)
                 }
             }
@@ -563,7 +565,7 @@ struct HolePlayView: View {
         // Auto-advance to next hole if available, or start adding a new hole
         if let next = round.hole(after: hole.number) {
             goToHole(next.number)
-        } else {
+        } else if StrokeRules.mayAddHole(after: hole.number) {
             // No more holes, start adding a new one
             hasUserInteractedWithAddHoleMap = false
             isAddingHole = true

@@ -201,20 +201,14 @@ extension ActiveRoundView {
         }
 
         guard store.clubPredictionMode != .off else { return }
-        // Leave isAutoSelectingClub TRUE here — the .onChange handler will
-        // observe and clear it. See `handleSelectedClubIndexChange` for the
-        // race rationale.
         if nowOnGreen && !onGreenOverride && !manualClubOverride {
             if let putterIndex = putterClubIndex() {
                 ClientEventLogger.log("club.autoSelect.putter.polygon", detail: [
                     "hasMatchingBlobForHole": .bool(blob != nil),
                     "marginYd": .double(UserDefaults.standard.object(forKey: "greenPutterMarginYards").flatMap { ($0 as? NSNumber)?.doubleValue } ?? 2.0)
                 ])
-                isAutoSelectingClub = true
                 onGreenOverride = true
-                selectedClubIndex = Double(putterIndex)
-                updateSwingDetectorClub()
-                // Don't reset isAutoSelectingClub here — handler observes/clears.
+                autoSelectClub(putterIndex)
             }
             return
         }

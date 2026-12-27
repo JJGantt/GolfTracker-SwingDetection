@@ -25,10 +25,10 @@ struct ContentView: View {
             // has no round and owns the detector itself, so it is left alone.
             if !SwingTestSession.shared.isRunning {
                 SwingDetectionManager.shared.stopMonitoring()
-            }
-            if workoutManager.isWorkoutActive {
-                dprint("⌚ [ContentView] Round ended, stopping workout")
-                workoutManager.endWorkout()
+                if workoutManager.isWorkoutActive {
+                    dprint("⌚ [ContentView] Round ended, stopping workout")
+                    workoutManager.endWorkout()
+                }
             }
             store.blobPromptCourseId = nil
         }

@@ -37,32 +37,9 @@ extension DataStore {
         SupabaseSync.shared.upsertRound(round)
         SupabaseSync.shared.upsertRoundHoles(round)
 
-        // Start path + altitude capture for the round. Hole-number provider
-        // reads the round's currentHoleNumber live so each sample is tagged
-        // with the hole the user is actually on at capture time.
-        if let uid = AuthManager.shared.currentUserId {
-            let roundId = round.id
-            LocationManager.shared.startPathRecording(roundId: roundId, userId: uid) { [weak self] in
-                guard let self,
-                      let r = self.rounds.first(where: { $0.id == roundId }) else { return 1 }
-                return r.currentHoleNumber
-            }
-        } else {
-            ClientEventLogger.log("altitude.recording.skipped.noUid", detail: [
-                "roundId": .string(round.id.uuidString)
-            ])
-        }
-
-        // Live elevation-to-green readout. Load the cache for this
-        // course's holes (one batched query) then start the readout
-        // service so it'll publish a Δ as soon as enough crossings land.
-        let elevationCourseId = course.id
-        Task { @MainActor in
-            await HoleHeightCellCache.shared.loadForCourse(courseId: elevationCourseId)
-            ElevationReadout.shared.start(courseId: elevationCourseId)
-            await HistoricalFirstStrokeCache.shared.loadForCourse(
-                courseId: elevationCourseId
-            )
+        let roundId = round.id
+        RoundRecording.shared.start(roundId: roundId, courseId: course.id) { [weak self] in
+            self?.rounds.first { $0.id == roundId && $0.endedAt == nil }?.currentHoleNumber
         }
 
         if runHoleDetection {
@@ -211,14 +188,7 @@ extension DataStore {
         // Deleting an in-progress round needs the same teardown as endRound,
         // minus the elevation fold-in (the round's data is being discarded).
         if wasInProgress {
-            Task { @MainActor in
-                ElevationReadout.shared.stop()
-                HoleHeightCellCache.shared.clear()
-                HistoricalFirstStrokeCache.shared.clear()
-            }
-            Task {
-                await LocationManager.shared.stopPathRecording()
-            }
+            RoundRecording.shared.end(roundId: round.id, courseId: round.courseId, foldIn: false)
         }
     }
 
@@ -237,7 +207,7 @@ extension DataStore {
         ClientEventLogger.logBattery(hole: number)
 
         // Mirror to Supabase (Realtime fans out to the other device)
-        SupabaseSync.shared.updateCurrentHole(rounds[roundIndex])
+        SupabaseSync.shared.updateRound(rounds[roundIndex], .currentHole)
     }
 
     /// Mark a round finished. Manual button + lifecycle sweep both call this.
@@ -248,28 +218,11 @@ extension DataStore {
         rounds[idx].endedAt = Date()
         saveRounds()
         dprint("📱 [DataStore] Ended round \(round.id) — \(reason)")
-        SupabaseSync.shared.upsertRound(rounds[idx])
-        // Drain the upload queue in the background; queue is disk-
-        // persistent so the next round picks up any leftovers. After the
-        // drain completes, fold this round's altitude rows into the
-        // shared `hole_height_cells` table so future rounds (anyone's)
-        // can calibrate against them.
-        let foldInCourseId = rounds[idx].courseId
-        let foldInRoundId = rounds[idx].id
-        let skipFoldIn = rounds[idx].locationTestModeEnabled == true
-        Task { @MainActor in
-            ElevationReadout.shared.stop()
-            HoleHeightCellCache.shared.clear()
-            HistoricalFirstStrokeCache.shared.clear()
-        }
-        Task {
-            await LocationManager.shared.stopPathRecording()
-            if !skipFoldIn {
-                await ElevationFoldIn.run(courseId: foldInCourseId,
-                                          roundId: foldInRoundId)
-            }
-        }
+        SupabaseSync.shared.updateRound(rounds[idx], .ended)
+        RoundRecording.shared.end(roundId: round.id, courseId: rounds[idx].courseId,
+                                  foldIn: rounds[idx].locationTestModeEnabled != true)
         if currentRoundId == round.id { currentRoundId = nil }
+        rebuildPlayerStats()
     }
 
     /// End every in-progress round. Used by startRound — once the user
@@ -287,7 +240,7 @@ extension DataStore {
         saveRounds()
 
         // Mirror to Supabase (Realtime fans out to the other device)
-        SupabaseSync.shared.upsertRound(rounds[roundIndex])
+        SupabaseSync.shared.updateRound(rounds[roundIndex], .completedHoles)
     }
 
     func reopenHole(in round: Round, holeNumber: Int) {
@@ -297,6 +250,6 @@ extension DataStore {
         saveRounds()
 
         // Mirror to Supabase (Realtime fans out to the other device)
-        SupabaseSync.shared.upsertRound(rounds[roundIndex])
+        SupabaseSync.shared.updateRound(rounds[roundIndex], .completedHoles)
     }
 }

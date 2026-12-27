@@ -5,7 +5,7 @@ struct CourseEditorView: View {
     @ObservedObject var store: DataStore
     let course: Course
 
-    @State private var locationManager = LocationManager()
+    @ObservedObject private var locationManager = LocationManager.shared
     @State private var position = MapCameraPosition.automatic
     @State private var selectedHole: Hole?
     @State private var showingHoleActions = false

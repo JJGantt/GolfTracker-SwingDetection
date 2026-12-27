@@ -82,13 +82,15 @@ class DataStore: ObservableObject {
     var modelContext: ModelContext? { sharedContext }
 
     let holeDetectionFileName = "holeDetectionData.json"
-    private let playerStatsFileName = "playerStats.json"
     let holeFilterSettingsKey = "holeFilterSettings"
     let holeDetectionAnalyzer = HoleDetectionAnalyzer()
     let holeDetectionTestCenter = CLLocationCoordinate2D(
         latitude: 30.285357365597697,
         longitude: -81.74623642434663
     )
+    /// The club reconcile under way: launch and sign-in both ask, and two at
+    /// once would each find nothing and seed a catalog.
+    var clubReconcile: Task<Void, Never>?
     let watchHoleDetectionQueueKey = "watchHoleDetectionQueue"
     /// Covers a run the user backgrounds midway, so it can finish.
     var holeDetectionBackgroundTasks: [UUID: UIBackgroundTaskIdentifier] = [:]
@@ -102,47 +104,6 @@ class DataStore: ObservableObject {
         loadHoleFilterSettings()
         dprint("🏌️ DataStore loaded \(courses.count) courses, \(rounds.count) rounds, \(clubTypes.count) club types, \(availableClubs.count) clubs, and \(clubSets.count) club sets")
 
-        // Initialize with default club types if needed
-        if clubTypes.isEmpty {
-            clubTypes = ClubTypeData.defaultClubTypes()
-            saveClubTypes()
-            dprint("🏌️ Initialized with \(clubTypes.count) default club types")
-        }
-
-        // Initialize with default clubs if needed
-        if availableClubs.isEmpty {
-            // Create default clubs using the club type IDs
-            for clubType in clubTypes {
-                let club = ClubData(name: "Default", clubTypeId: clubType.id, isDefault: true)
-                availableClubs.append(club)
-            }
-            saveClubs()
-            dprint("🏌️ Initialized with \(availableClubs.count) default clubs")
-        }
-
-        // Create default club set if no sets exist
-        if clubSets.isEmpty && !clubTypes.isEmpty {
-            // Create type selections with default clubs
-            let typeSelections = clubTypes.map { clubType -> TypeSelection in
-                let defaultClub = availableClubs.first(where: { $0.clubTypeId == clubType.id })
-                return TypeSelection(typeId: clubType.id, activeClubId: defaultClub?.id)
-            }
-            let defaultSet = ClubSet(
-                name: "Default Set",
-                typeSelections: typeSelections,
-                isActive: true
-            )
-            clubSets.append(defaultSet)
-            saveClubSets()
-        }
-
-        // Load or build aggregate stats
-        loadPlayerStats()
-        if playerStats.totalRounds != rounds.count {
-            // Stale cache — rebuild from current rounds
-            rebuildPlayerStats()
-        }
-
         // Set up Watch Connectivity callbacks
         setupWatchConnectivity()
         startRoundLifecycleSweep()
@@ -150,11 +111,6 @@ class DataStore: ObservableObject {
 
     var lifecycleTimer: Timer?
 
-    private var playerStatsFileURL: URL {
-        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent(playerStatsFileName)
-    }
-    
     func loadCourses() {
         guard let context = context else { return }
         courses = (try? context.fetch(FetchDescriptor<Course>())) ?? []
@@ -163,6 +119,12 @@ class DataStore: ObservableObject {
     func loadRounds() {
         guard let context = context else { return }
         rounds = (try? context.fetch(FetchDescriptor<Round>(sortBy: [SortDescriptor(\.date, order: .reverse)]))) ?? []
+        LocationManager.shared.setRoundIsOpen(currentRound != nil)
+        // A round ended on the watch stops recording here too, and one still
+        // open after a relaunch resumes.
+        RoundRecording.shared.reconcile(
+            roundIsOpen: { id in self.currentRound?.id == id },
+            holeNumber: { [weak self] id in self?.rounds.first { $0.id == id && $0.endedAt == nil }?.currentHoleNumber })
     }
 
     /// Persist locally only — mutation sites own their targeted Supabase
@@ -174,7 +136,7 @@ class DataStore: ObservableObject {
         for course in courses where course.modelContext == nil {
             context.insert(course)
         }
-        try? context.save()
+        context.saveOrReport()
     }
 
     /// Persist locally only. Supabase mirroring is the responsibility of
@@ -186,7 +148,8 @@ class DataStore: ObservableObject {
         for round in rounds where round.modelContext == nil {
             context.insert(round)
         }
-        try? context.save()
+        context.saveOrReport()
+        LocationManager.shared.setRoundIsOpen(currentRound != nil)
     }
 
     /// Called by GolfTrackerApp at startup to wire SwiftData persistence.
@@ -219,47 +182,26 @@ class DataStore: ObservableObject {
         // looked empty (reinstall, container reset, etc.) — pushing
         // duplicates to Supabase. Now we check Supabase first: if it has
         // clubs, hydrate locally; if it's also empty, seed cleanly once.
+        // Signed out, it waits for the sign-in (`AuthManager`).
         Task { await reconcileClubsWithSupabase() }
 
-        loadPlayerStats()
-        if playerStats.totalRounds != rounds.count {
-            rebuildPlayerStats()
-        }
+        rebuildPlayerStats()
     }
 
     // MARK: - Player Stats
 
-    func loadPlayerStats() {
-        guard FileManager.default.fileExists(atPath: playerStatsFileURL.path) else { return }
-        do {
-            let data = try Data(contentsOf: playerStatsFileURL)
-            playerStats = try JSONDecoder().decode(PlayerStats.self, from: data)
-        } catch {
-            dprint("⚠️ Failed to load player stats: \(error.localizedDescription)")
-            ClientEventLogger.log("playerStats.load.failed", detail: ["error": ClientEventLogger.describe(error)])
-        }
-    }
-
-    private func savePlayerStats() {
-        do {
-            let data = try JSONEncoder().encode(playerStats)
-            try data.write(to: playerStatsFileURL)
-        } catch {
-            dprint("⚠️ Failed to save player stats: \(error.localizedDescription)")
-            ClientEventLogger.log("playerStats.save.failed", detail: ["error": ClientEventLogger.describe(error)])
-        }
-    }
-
-    /// Recomputes aggregate stats from all rounds and persists the result.
-    /// Called after a round ends or is deleted. Also safe to call manually.
+    /// Recomputes aggregate stats from all rounds: at launch, and after a
+    /// round ends, arrives or is deleted.
     func rebuildPlayerStats() {
+        // The round in progress waits until it ends: nine holes into eighteen
+        // would score as a nine-hole round.
+        let playing = currentRound?.id
         playerStats = StatsEngine.compute(
-            rounds: rounds,
+            rounds: rounds.filter { $0.id != playing },
             courses: courses,
             clubs: availableClubs,
             clubTypes: clubTypes
         )
-        savePlayerStats()
         dprint("📊 Player stats rebuilt: \(rounds.count) rounds, \(playerStats.perClubTypeStats.count) club types")
     }
 

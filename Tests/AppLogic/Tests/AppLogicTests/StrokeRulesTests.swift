@@ -36,4 +36,11 @@ final class StrokeRulesTests: XCTestCase {
         XCTAssertFalse(replaces(prevPutt: true))
         XCTAssertFalse(replaces(newPutt: true, prevPutt: true))
     }
+
+    func testAnAddedHoleFollowsTheLastOnePlacedAnywhere() {
+        XCTAssertEqual(StrokeRules.nextHoleNumber(courseHoles: [], placedRoundHoles: []), 1)
+        XCTAssertEqual(StrokeRules.nextHoleNumber(courseHoles: [2, 1], placedRoundHoles: [1, 2]), 3)
+        XCTAssertEqual(StrokeRules.nextHoleNumber(courseHoles: [1, 2, 4], placedRoundHoles: []), 5)
+        XCTAssertEqual(StrokeRules.nextHoleNumber(courseHoles: [1], placedRoundHoles: [1, 2, 3]), 4)
+    }
 }

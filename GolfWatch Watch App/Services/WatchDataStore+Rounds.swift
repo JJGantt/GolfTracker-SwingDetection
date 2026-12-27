@@ -11,8 +11,8 @@ extension WatchDataStore {
         guard let round = currentRound, let context = context else { return }
         round.currentHoleNumber = number
         round.lastActivityAt = Date()
-        try? context.save()
-        SupabaseSync.shared.updateCurrentHole(round)
+        context.saveOrReport()
+        SupabaseSync.shared.updateRound(round, .currentHole)
         ClientEventLogger.logBattery(hole: number)
         objectWillChange.send()
     }
@@ -24,28 +24,10 @@ extension WatchDataStore {
         guard let round = currentRound, let context = context else { return }
         guard round.endedAt == nil else { return }
         round.endedAt = Date()
-        try? context.save()
-        SupabaseSync.shared.upsertRound(round)
-        // Drain the upload queue in the background so the UI doesn't
-        // block on the final flush. The queue is disk-persistent, so a
-        // fire-and-forget Task is safe — incomplete drain just means
-        // the next round picks up the leftovers. After the drain, fold
-        // this round's altitude rows into the shared height map.
-        let foldInCourseId = round.courseId
-        let foldInRoundId = round.id
-        let skipFoldIn = round.locationTestModeEnabled == true
-        Task { @MainActor in
-            ElevationReadout.shared.stop()
-            HoleHeightCellCache.shared.clear()
-            HistoricalFirstStrokeCache.shared.clear()
-        }
-        Task {
-            await LocationManager.shared.stopPathRecording()
-            if !skipFoldIn {
-                await ElevationFoldIn.run(courseId: foldInCourseId,
-                                          roundId: foldInRoundId)
-            }
-        }
+        context.saveOrReport()
+        SupabaseSync.shared.updateRound(round, .ended)
+        RoundRecording.shared.end(roundId: round.id, courseId: round.courseId,
+                                  foldIn: round.locationTestModeEnabled != true)
         dprint("⌚ [WatchDataStore] Ended round \(round.id) — \(reason)")
         refreshCurrentRound()
         objectWillChange.send()
@@ -62,18 +44,12 @@ extension WatchDataStore {
         let now = Date()
         for r in open {
             r.endedAt = now
-            SupabaseSync.shared.upsertRound(r)
-            // This path previously skipped the elevation fold-in entirely —
-            // rounds auto-ended by a new round start never reached the
-            // height map. Route them through the durable fold-in.
-            let courseId = r.courseId
-            let roundId = r.id
-            if r.locationTestModeEnabled != true {
-                Task { await ElevationFoldIn.run(courseId: courseId, roundId: roundId) }
-            }
+            SupabaseSync.shared.updateRound(r, .ended)
+            RoundRecording.shared.end(roundId: r.id, courseId: r.courseId,
+                                      foldIn: r.locationTestModeEnabled != true)
         }
         if !open.isEmpty {
-            try? context.save()
+            context.saveOrReport()
             dprint("⌚ [WatchDataStore] Ended \(open.count) prior round(s) — \(reason)")
         }
     }
@@ -83,8 +59,8 @@ extension WatchDataStore {
         var set = round.completedHoles
         set.insert(holeNumber)
         round.completedHoles = set
-        try? context.save()
-        SupabaseSync.shared.upsertRound(round)
+        context.saveOrReport()
+        SupabaseSync.shared.updateRound(round, .completedHoles)
         objectWillChange.send()
     }
 
@@ -93,8 +69,8 @@ extension WatchDataStore {
         var set = round.completedHoles
         set.remove(holeNumber)
         round.completedHoles = set
-        try? context.save()
-        SupabaseSync.shared.upsertRound(round)
+        context.saveOrReport()
+        SupabaseSync.shared.updateRound(round, .completedHoles)
         objectWillChange.send()
     }
 
@@ -288,7 +264,7 @@ extension WatchDataStore {
         )
         for h in holes { context.insert(h) }
         context.insert(newRound)
-        try? context.save()
+        context.saveOrReport()
         ClientEventLogger.log("perform.start.afterContextSave", detail: [
             "roundId": .string(newRound.id.uuidString)
         ])
@@ -316,33 +292,9 @@ extension WatchDataStore {
         ClientEventLogger.log("perform.start.afterUpsertRound")
         dprint("⌚ [WatchDataStore] Started round at \(resolution.courseName) (tier=\(resolution.tier), \(holes.count) holes, tee=\(selectedTeeId?.uuidString ?? "none"), existing=\(resolution.isExistingCourse))")
 
-        // Path + altitude capture. Hole-number provider re-reads the live
-        // round each sample so every row is tagged with the hole the user
-        // is actually on at capture time, not at upload.
-        if let uid = WatchAuthSession.shared.currentUserId {
-            ClientEventLogger.log("perform.start.beforeStartPathRecording")
-            let roundId = newRound.id
-            LocationManager.shared.startPathRecording(roundId: roundId, userId: uid) { [weak self] in
-                guard let self, let r = self.currentRound, r.id == roundId else { return 1 }
-                return r.currentHoleNumber
-            }
-            ClientEventLogger.log("perform.start.afterStartPathRecording")
-        } else {
-            ClientEventLogger.log("altitude.recording.skipped.noUid", detail: [
-                "roundId": .string(newRound.id.uuidString)
-            ])
-        }
-
-        // Live elevation-to-green readout. Pre-load cells for this
-        // course's holes so the readout has data to consume on the very
-        // first path-sample tick.
-        let elevationCourseId = newRound.courseId
-        Task { @MainActor in
-            await HoleHeightCellCache.shared.loadForCourse(courseId: elevationCourseId)
-            ElevationReadout.shared.start(courseId: elevationCourseId)
-            await HistoricalFirstStrokeCache.shared.loadForCourse(
-                courseId: elevationCourseId
-            )
+        RoundRecording.shared.start(roundId: roundId, courseId: newRound.courseId) { [weak self] in
+            guard let round = self?.currentRound, round.id == roundId else { return nil }
+            return round.currentHoleNumber
         }
 
         // Hydrate per-hole yardage AND par for the selected tee. Yardage
@@ -355,14 +307,14 @@ extension WatchDataStore {
             Task { [weak self] in
                 do {
                     let holes = try await GolfCourseAPIService.shared.cachedHoles(forTeeId: teeId)
-                    let yardageMap = Dictionary(uniqueKeysWithValues: holes.compactMap { h -> (Int, Int)? in
+                    let yardageMap = Dictionary(holes.compactMap { h -> (Int, Int)? in
                         guard let yds = h.yardage else { return nil }
                         return (h.holeNumber, yds)
-                    })
-                    let parMap = Dictionary(uniqueKeysWithValues: holes.compactMap { h -> (Int, Int)? in
+                    }, uniquingKeysWith: { first, _ in first })
+                    let parMap = Dictionary(holes.compactMap { h -> (Int, Int)? in
                         guard let par = h.par else { return nil }
                         return (h.holeNumber, par)
-                    })
+                    }, uniquingKeysWith: { first, _ in first })
                     await MainActor.run {
                         self?.teeHoleYardages = yardageMap
                         self?.teeHolePars = parMap
@@ -409,8 +361,8 @@ extension WatchDataStore {
             // them out — round.holeDetectionEnabled defaults to false.
             if let round = currentRound, round.holeDetectionEnabled != true {
                 round.holeDetectionEnabled = true
-                try? context.save()
-                SupabaseSync.shared.upsertRound(round)
+                context.saveOrReport()
+                SupabaseSync.shared.updateRound(round, .holeDetection)
                 ClientEventLogger.log("blob.request.holeDetectionEnabled", detail: [
                     "roundId": .string(round.id.uuidString)
                 ])
@@ -453,6 +405,7 @@ extension WatchDataStore {
             guard let self = self, let context = self.context else { return }
             let name = (entered ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             guard !name.isEmpty else { return }   // cancelled — no round
+            self.endAnyOngoingRound(reason: "new round starting")
 
             let course = Course(name: name)
             context.insert(course)
@@ -461,11 +414,15 @@ extension WatchDataStore {
             let newRound = Round(id: roundId, courseId: course.id, courseName: name, holes: [firstHole])
             context.insert(firstHole)
             context.insert(newRound)
-            try? context.save()
+            context.saveOrReport()
             self.refreshCurrentRound()
             SupabaseSync.shared.upsertCourse(course)
             SupabaseSync.shared.upsertRound(newRound)
             SupabaseSync.shared.upsertRoundHoles(newRound)
+            RoundRecording.shared.start(roundId: roundId, courseId: course.id) { [weak self] in
+                guard let round = self?.currentRound, round.id == roundId else { return nil }
+                return round.currentHoleNumber
+            }
         }
         pendingCourseNamePrompt = true
     }

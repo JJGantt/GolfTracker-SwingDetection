@@ -71,7 +71,10 @@ final class ElevationReadout: ObservableObject {
 
     /// Cached cell map for the current hole, keyed by quantized
     /// (cell_lat, cell_lon). Refreshed when `updateHole` switches holes.
-    private var cellsByCoord: [ElevationFoldIn.CellKey: ElevationFoldIn.ExistingCell] = [:]
+    private var cellsByCoord: [ElevationFoldIn.CellKey: ElevationFoldIn.ExistingCell] = [:] {
+        didSet { solved = nil }
+    }
+    private var solved: (latest: Date?, offset: Double?)?
 
     /// Begin tracking. Call from `startRound` after `HoleHeightCellCache`
     /// has loaded the course's cells (so the first sample tick has data
@@ -238,7 +241,20 @@ final class ElevationReadout: ObservableObject {
     /// Across many crossings with mixed walking directions this
     /// averages down.
     /// Returns nil when no crossings exist in current data.
+    ///
+    /// Solved once per set of samples: every target marker asks for it each
+    /// time the map redraws, and it walks the whole round's path. Between
+    /// samples the answer does not change, since the passing seconds age every
+    /// weight by the same factor.
     private func solveOffset() -> Double? {
+        let latest = LocationManager.shared.pathSamples.last?.timestamp
+        if let solved, solved.latest == latest { return solved.offset }
+        let offset = solveOffsetFromPath()
+        solved = (latest, offset)
+        return offset
+    }
+
+    private func solveOffsetFromPath() -> Double? {
         guard !cellsByCoord.isEmpty else { return nil }
         let now = Date()
         let tau = decayTauSeconds

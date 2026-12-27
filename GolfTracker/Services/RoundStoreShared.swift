@@ -99,7 +99,7 @@ extension RoundStoreShared {
         // auto-end every test round. Inactivity still applies.
         let location = LocationManager.shared.isTestModeEnabled
             ? nil
-            : LocationManager.shared.location?.coordinate
+            : LocationManager.shared.freshLocation?.coordinate
         let decision = RoundLifecycleEvaluator.evaluate(round: round, location: location)
         guard decision.shouldEnd else { return }
         if RoundLifecycleEvaluator.isInactivityReason(decision.reason) {
@@ -107,9 +107,11 @@ extension RoundStoreShared {
             // the writer while this one was backgrounded, or the watch had no
             // Realtime during a solo round), so ask the server before ending.
             // Offline: trust the local value.
+            let roundId = round.id
             Task { @MainActor [weak self] in
-                guard let self else { return }
-                if let fresh = await RoundLifecycleEvaluator.serverLastActivityAt(roundId: round.id),
+                let server = await RoundLifecycleEvaluator.serverLastActivityAt(roundId: roundId)
+                guard let self, let round = self.currentRound, round.id == roundId else { return }
+                if let fresh = server,
                    Date().timeIntervalSince(fresh) <= RoundLifecycleEvaluator.inactivityThreshold {
                     self.adoptServerActivity(fresh, for: round)
                     return
@@ -117,7 +119,14 @@ extension RoundStoreShared {
                 self.endRoundForLifecycle(round, reason: decision.reason ?? "lifecycle")
             }
         } else {
-            endRoundForLifecycle(round, reason: decision.reason ?? "lifecycle")
+            let roundId = round.id
+            Task { @MainActor [weak self] in
+                let server = await RoundLifecycleEvaluator.serverLastActivityAt(roundId: roundId)
+                guard let self, let round = self.currentRound, round.id == roundId else { return }
+                let last = [server, round.lastActivityAt].compactMap { $0 }.max()
+                guard LeftCourseRule.mayEnd(secondsSinceActivity: last.map { Date().timeIntervalSince($0) }) else { return }
+                self.endRoundForLifecycle(round, reason: decision.reason ?? "lifecycle")
+            }
         }
     }
 
@@ -170,7 +179,7 @@ extension RoundStoreShared {
     }
 
     private func beginRoundResolution() {
-        guard let coordinate = LocationManager.shared.location?.coordinate else {
+        guard let coordinate = LocationManager.shared.freshLocation?.coordinate else {
             // No fix YET is not no fix. Dropping straight to the manual path
             // prompts for a course name, which reads as "which course are you
             // at?": the user types the right name and gets a brand-new course
@@ -178,10 +187,11 @@ extension RoundStoreShared {
             // in the table unused.
             roundStartStatus = "Waiting for GPS…"
             if requestsLocationOnRoundStart { LocationManager.shared.requestPermission() }
+            LocationManager.shared.requestFreshFix()
             Task { @MainActor in
                 let deadline = Date().addingTimeInterval(RoundStart.locationWaitSeconds)
                 while Date() < deadline {
-                    if LocationManager.shared.location != nil { break }
+                    if LocationManager.shared.freshLocation != nil { break }
                     try? await Task.sleep(nanoseconds: 400_000_000)
                 }
                 guard let coordinate = LocationManager.shared.location?.coordinate else {

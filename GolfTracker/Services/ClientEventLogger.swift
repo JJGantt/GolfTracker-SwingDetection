@@ -260,6 +260,7 @@ actor ClientEventOutbox {
         let wire = batch.map { Wire(id: $0.id, user_id: uid, device: $0.device, event: $0.event, detail: $0.detail,
                                     occurred_at: $0.occurred_at, level: $0.level, build: $0.build) }
         do {
+            try await SupabaseManager.shared.requireSession()
             try await SupabaseManager.shared.from("client_events")
                 .upsert(wire, onConflict: "id", returning: .minimal, ignoreDuplicates: true)
                 .execute()

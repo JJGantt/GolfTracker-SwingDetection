@@ -39,13 +39,14 @@ extension WatchDataStore {
         context.insert(newHole)
         round.holes.append(newHole)
         round.currentHoleNumber = nextHoleNumber
+        round.lastActivityAt = Date()
         // Every hole-index write logs battery. This path used to skip it, so a
         // course whose holes are all added in play (Blue Sky, 2026-09-07)
         // recorded no battery at all.
         ClientEventLogger.logBattery(hole: nextHoleNumber)
-        try? context.save()
+        context.saveOrReport()
         ClientEventLogger.log("addNextHole.saved", detail: ["holeNumber": .integer(nextHoleNumber), "holeCount": .integer(round.holes.count)])
-        SupabaseSync.shared.upsertRound(round)
+        SupabaseSync.shared.updateRound(round, .currentHole)
         SupabaseSync.shared.upsertRoundHole(newHole, roundId: round.id)
         ClientEventLogger.log("addNextHole.upsertEnqueued")
         objectWillChange.send()
@@ -60,9 +61,10 @@ extension WatchDataStore {
         context.insert(newHole)
         round.holes.append(newHole)
         round.currentHoleNumber = nextHoleNumber
+        round.lastActivityAt = Date()
         ClientEventLogger.logBattery(hole: nextHoleNumber)
-        try? context.save()
-        SupabaseSync.shared.upsertRound(round)
+        context.saveOrReport()
+        SupabaseSync.shared.updateRound(round, .currentHole)
         SupabaseSync.shared.upsertRoundHole(newHole, roundId: round.id)
         objectWillChange.send()
     }
@@ -80,7 +82,7 @@ extension WatchDataStore {
         hole.latitude = newCoordinate.latitude
         hole.longitude = newCoordinate.longitude
         if let par = par { hole.par = par }
-        try? context.save()
+        context.saveOrReport()
         ClientEventLogger.log("updateHole.saved")
         SupabaseSync.shared.upsertRoundHole(hole, roundId: round.id)
         ClientEventLogger.log("updateHole.upsertEnqueued")

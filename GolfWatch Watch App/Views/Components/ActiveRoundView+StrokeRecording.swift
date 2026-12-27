@@ -1,6 +1,7 @@
 import SwiftUI
 import MapKit
 import WatchKit
+import StrokeSaverAlgorithms
 
 // MARK: - Stroke Recording
 //
@@ -265,7 +266,10 @@ extension ActiveRoundView {
         // bearing-to-hole fallback.
         let trajectoryHeading = swing.trajectoryHeading
 
-        guard let club = selectedClub else { return }
+        guard let club = selectedClub else {
+            ClientEventLogger.log("stroke.autoAdd.noClub", level: .error)
+            return
+        }
 
         // Practice-swing replacement: delete the previous auto-added stroke
         // if user hasn't moved + same swing type. Its event is marked
@@ -275,18 +279,22 @@ extension ActiveRoundView {
         // positive trained the model against its own correct answers, and
         // because this path fires only on an unambiguous repeated swing in one
         // spot, those were the best positive samples the app had.
-        if let last = autoAddStack.last,
-           let prevLoc = lastAutoAddedLocation,
+        // Only the hole's latest stroke can be replaced, and only against where
+        // that stroke itself was hit: after an undo or a penalty the latest
+        // auto-added one is a different, earlier shot.
+        if let lastId = lastStrokeIdOnHole,
+           let last = store.autoAddedSwings.entry(forStroke: lastId),
+           let previousType = SwingType(rawValue: last.swingType),
            swingDetector.shouldReplacePreviousStroke(
                newLocation: swing.location,
-               previousLocation: prevLoc,
+               previousLocation: CLLocationCoordinate2D(latitude: last.latitude, longitude: last.longitude),
                swingType: swing.swingType,
-               previousSwingType: last.swingType
+               previousSwingType: previousType
            ) {
             store.deleteLastStroke()
             SupabaseUploader.shared.markPracticeSwing(eventId: last.eventId)
             swingDetector.logUndoEvent(strokeId: last.strokeId)
-            autoAddStack.removeLast()
+            store.autoAddedSwings.remove(strokeId: last.strokeId)
             dprint("⌚ [AutoAdd] Replaced previous stroke (practice swing, same location)")
         }
 
@@ -304,38 +312,33 @@ extension ActiveRoundView {
         // after the synchronous upload). Without an event id we still record
         // the stroke — it just won't be flippable on undo.
         if let strokeId = strokeId, let eventId = swingDetector.lastSwingEventId {
-            autoAddStack.append((strokeId: strokeId, eventId: eventId, swingType: swing.swingType))
+            store.autoAddedSwings.add(.init(strokeId: strokeId, eventId: eventId, swingType: swing.swingType.rawValue,
+                                            latitude: swing.location.latitude, longitude: swing.location.longitude))
         }
         // Consume the published id so a later manual add doesn't reuse it.
         swingDetector.lastSwingEventId = nil
 
         manualClubOverride = false
-        lastAutoAddedLocation = swing.location
 
         WKInterfaceDevice.current().play(.success)
 
         dprint("⌚ [AutoAdd] Auto-added stroke from detected swing at \(swing.location)")
     }
 
+    /// The current hole's latest stroke, penalties included: undo takes back a
+    /// penalty tap as well as a shot.
+    private var lastStrokeIdOnHole: UUID? {
+        guard let round = store.currentRound, let hole = store.currentHole else { return nil }
+        return round.strokes.filter { $0.holeNumber == hole.number }.max { $0.strokeNumber < $1.strokeNumber }?.id
+    }
+
     /// Main-screen undo button: deletes the most recent stroke. If that
-    /// stroke was auto-added (top of `autoAddStack`), also flips its
+    /// stroke was auto-added (`store.autoAddedSwings`), also flips its
     /// swing_event row to false_positive/high. Manual strokes are deletable
     /// too — they just don't have an event row to label. Multi-undo: each
-    /// tap removes one more, walking back through the auto-add stack as it
-    /// goes.
+    /// tap removes one more.
     func undoLastStroke() {
-        // Most recent stroke on this hole — INCLUDING penalty strokes, since
-        // the undo button is a single backtrack affordance for both real
-        // shots and penalty taps. `lastRealStroke` filters penalties out
-        // for score-display reasons; we need the absolute last here.
-        let lastId: UUID? = {
-            guard let round = store.currentRound, let hole = store.currentHole else { return nil }
-            return round.strokes
-                .filter { $0.holeNumber == hole.number }
-                .sorted { $0.strokeNumber > $1.strokeNumber }
-                .first?.id
-        }()
-        guard let lastId = lastId else {
+        guard let lastId = lastStrokeIdOnHole else {
             // Nothing on this hole — fall back to store.deleteLastStroke()'s
             // "reopen previous hole" behavior so the button still feels
             // responsive when you're at the start of a fresh hole.
@@ -345,20 +348,23 @@ extension ActiveRoundView {
             return
         }
 
+        // On a finished hole this only reopens it; the stroke stays.
+        let reopensOnly = store.currentHole.map { store.isHoleCompleted($0.number) } ?? false
         store.deleteLastStroke()
+        guard !reopensOnly else {
+            WKInterfaceDevice.current().play(.click)
+            isMainViewFocused = true
+            return
+        }
 
-        if let idx = autoAddStack.lastIndex(where: { $0.strokeId == lastId }) {
-            let entry = autoAddStack.remove(at: idx)
+        if let entry = store.autoAddedSwings.entry(forStroke: lastId) {
+            store.autoAddedSwings.remove(strokeId: lastId)
             SupabaseUploader.shared.markFalsePositive(eventId: entry.eventId)
             swingDetector.logUndoEvent(strokeId: entry.strokeId)
             dprint("⌚ [Undo] Undid auto-added stroke \(entry.strokeId) (false detection)")
         } else {
             dprint("⌚ [Undo] Undid manual stroke \(lastId)")
         }
-
-        // Update the practice-replacement anchor so the next auto-add
-        // doesn't compare against a stroke that no longer exists.
-        lastAutoAddedLocation = autoAddStack.isEmpty ? nil : lastAutoAddedLocation
 
         WKInterfaceDevice.current().play(.click)
         isMainViewFocused = true
@@ -410,10 +416,7 @@ extension ActiveRoundView {
                 "thresholdYd": .integer(swingDetector.puttAutoSelectYards),
                 "reason": .string("no green polygon for current hole — flag may be outside any OSM green")
             ])
-            isAutoSelectingClub = true
-            selectedClubIndex = Double(putterIndex)
-            updateSwingDetectorClub()
-            isAutoSelectingClub = false
+            autoSelectClub(putterIndex)
         }
 
         if swingDetector.autoAdd, newValue != nil {
