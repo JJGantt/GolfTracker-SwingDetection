@@ -137,137 +137,18 @@ create table playgroup_join_requests (
 
 ## RLS policy changes
 
-### Existing tables (relax read-only to include shared-via-playgroup)
+### Rounds and their children
 
-```sql
--- rounds: read = own OR member of a playgroup containing this round
-drop policy "own_rounds" on rounds;
+Only a round's owner writes it. It is readable by its owner and, while a group is open, by that group's
+members: `is_co_member_round(round_id)` (migration 00062) looks for the owner's own member row carrying the
+round and the reader's row in the same group. `round_holes`, `strokes` and `targets` follow their round.
 
-create policy "rounds_read" on rounds
-    for select to authenticated
-    using (
-        user_id = auth.uid()
-        or exists (
-            select 1 from playgroup_members pm
-            where pm.round_id = rounds.id and pm.user_id = auth.uid()
-        )
-    );
+### Playgroup tables
 
-create policy "rounds_write" on rounds
-    for insert to authenticated with check (user_id = auth.uid());
-create policy "rounds_update" on rounds
-    for update to authenticated using (user_id = auth.uid()) with check (user_id = auth.uid());
-create policy "rounds_delete" on rounds
-    for delete to authenticated using (user_id = auth.uid());
-```
-
-Same pattern for `strokes`, `targets`, `round_holes` — read visibility flows through the parent round's policy:
-
-```sql
--- example for strokes
-drop policy "own_strokes" on strokes;
-
-create policy "strokes_read" on strokes
-    for select to authenticated
-    using (
-        exists (
-            select 1 from rounds r
-            where r.id = strokes.round_id
-            and (
-                r.user_id = auth.uid()
-                or exists (
-                    select 1 from playgroup_members pm
-                    where pm.round_id = r.id and pm.user_id = auth.uid()
-                )
-            )
-        )
-    );
-
--- writes still owner-only via parent round
-create policy "strokes_write" on strokes
-    for insert to authenticated
-    with check (
-        exists (select 1 from rounds r where r.id = strokes.round_id and r.user_id = auth.uid())
-    );
--- (similar update / delete)
-```
-
-### New tables
-
-```sql
-alter table playgroups enable row level security;
-alter table playgroup_members enable row level security;
-alter table playgroup_join_requests enable row level security;
-
--- playgroups: anyone authenticated can SELECT open playgroups (for proximity discovery
--- by the join flow); host can update; only members + host can see closed groups.
-create policy "playgroups_read_open" on playgroups
-    for select to authenticated
-    using (
-        status = 'open'
-        or host_id = auth.uid()
-        or exists (
-            select 1 from playgroup_members pm
-            where pm.playgroup_id = playgroups.id and pm.user_id = auth.uid()
-        )
-    );
-create policy "playgroups_insert_self" on playgroups
-    for insert to authenticated with check (host_id = auth.uid());
-create policy "playgroups_host_update" on playgroups
-    for update to authenticated using (host_id = auth.uid()) with check (host_id = auth.uid());
-
--- playgroup_members: see your own rows + rows in playgroups you're in;
--- INSERT requires the host to have accepted (enforced via the join_requests
--- table — the accept handler does the insert with the host's auth context).
-create policy "pm_read_own" on playgroup_members
-    for select to authenticated
-    using (
-        user_id = auth.uid()
-        or exists (
-            select 1 from playgroup_members pm2
-            where pm2.playgroup_id = playgroup_members.playgroup_id and pm2.user_id = auth.uid()
-        )
-    );
-create policy "pm_insert_host_only" on playgroup_members
-    for insert to authenticated
-    with check (
-        exists (
-            select 1 from playgroups pg
-            where pg.id = playgroup_members.playgroup_id and pg.host_id = auth.uid()
-        )
-    );
-create policy "pm_delete_self_or_host" on playgroup_members
-    for delete to authenticated
-    using (
-        user_id = auth.uid()
-        or exists (
-            select 1 from playgroups pg
-            where pg.id = playgroup_members.playgroup_id and pg.host_id = auth.uid()
-        )
-    );
-
--- join requests: requester can insert their own; host of the target playgroup
--- can SELECT/UPDATE; requester can SELECT their own.
-create policy "jr_insert_self" on playgroup_join_requests
-    for insert to authenticated with check (requester_id = auth.uid());
-create policy "jr_read_self_or_host" on playgroup_join_requests
-    for select to authenticated
-    using (
-        requester_id = auth.uid()
-        or exists (
-            select 1 from playgroups pg
-            where pg.id = playgroup_join_requests.playgroup_id and pg.host_id = auth.uid()
-        )
-    );
-create policy "jr_update_host_only" on playgroup_join_requests
-    for update to authenticated
-    using (
-        exists (
-            select 1 from playgroups pg
-            where pg.id = playgroup_join_requests.playgroup_id and pg.host_id = auth.uid()
-        )
-    );
-```
+The policies as they stand are in migration 00062 (00014 created the tables); `supabase/tests/playgroups_rls.sh`
+asserts them on the live project. In short: the table shows a group only to its host, its members and people
+who asked to join; a host adds only themselves or someone with a join request; a member changes only their own
+row; names are visible within a group, across a join request, and for the host of an open group.
 
 ## Realtime additions
 
@@ -280,19 +161,9 @@ Lifecycle: subscriptions stay active while the active-round screen is visible (s
 
 ## Proximity check for Join Round
 
-When User B taps Join, send their current GPS to a server-side function (Supabase Edge Function) or do a Postgrest query with a server-side filter. We need a server-side computation because we can't send all open playgroups + their hosts' GPS to every user — that defeats the privacy boundary.
-
-Options:
-1. **Edge Function** (`/functions/v1/find-nearby-playgroups`) — takes `{ lat, lon }` body, returns matching playgroups. Internal server-side query joins `playgroups` to a host-location source and computes haversine.
-2. **Postgrest RPC function** — same idea but as a Postgres function callable via the SDK's `.rpc(...)`.
-
-We need to know the host's GPS at host-time. Options:
-- Snapshot host's GPS into the playgroup row at creation (`host_lat`, `host_lon` columns)
-- Look up the host's current round's `course_id` → courses table for the course centroid
-
-The playgroup row already has `course_id`. If both host and joiner use the same existing-course-first proximity check, they'll resolve to the same `course_id`. Then "nearby playgroup" simplifies to "playgroup whose course_id matches mine, status=open." No haversine needed at the server.
-
-For the case where User A hosts at a brand-new course (no existing course row in DB), the playgroup gets the new course_id; User B's join-time existing-course-first check will find that course in the DB (since A just created it) and join via course_id match. Clean.
+`hostPlaygroup` stores the host's position on the playgroup row (`host_lat`, `host_lon`). A joiner calls the
+`nearby_playgroups(p_lat, p_lon)` RPC, which returns the open groups hosted within 100 m of them and never the
+position itself.
 
 ## Scorecard
 

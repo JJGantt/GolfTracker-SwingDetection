@@ -12,7 +12,7 @@ SR=${SUPABASE_SERVICE_ROLE_KEY:-$(supabase projects api-keys --project-ref "$REF
     | jq -r '.[] | select(.name == "service_role") | .api_key')}
 [ -n "$SR" ] || { echo "no service-role key" >&2; exit 2; }
 
-TAG=rls-$(date +%s)
+TAG=rls-$(date +%s)-$$   # $$ so scripts can run side by side
 FAILS=0
 USERS=()
 TEMP_COURSES=()

@@ -95,12 +95,14 @@ The suite is small on purpose (`~/CLAUDE.md`, "Tests: few"). Run before pushing:
 | holes access | `supabase/tests/holes_rls.sh` | what each kind of user may do with `holes` (migrations 00053, 00055) |
 | stroke tombstones | `supabase/tests/stroke_tombstones.sh` | that a deleted stroke's id can never be inserted again, and deleting its round clears the tombstones (migration 00061) |
 | detector config access | `supabase/tests/detector_config_rls.sh` | that a signed-in user gets the resolved thresholds through `detector_config_for_me`, their own row winning, and cannot read or write the table (migration 00058) |
+| playgroup access | `supabase/tests/playgroups_rls.sh` | who finds, joins and reads what in a playgroup: members see each other's rounds only while it is open, nobody else does, the host's position never leaves the server, and only members join the live-position channel (migration 00062) |
+| grants | `supabase/tests/grants.sh` | that a request with no session gets nothing from any table, RPC or edge function, and what a signed-in user may touch (migration 00062) |
 | courses access | `supabase/tests/courses_rls.sh` | what each kind of user may do with `courses`, and what `register-osm-course` registers (migrations 00055, 00056) |
 | Failure reporting | `supabase/tests/client_events_report.sh` | which `client_events` rows reach the ops responder, coalesced, delivery-checked and resent (migration 00060, `docs/FAILURE_REPORTING.md`), with dry rows that open no incident; needs the linked CLI too |
 | Delete My Data | `supabase/tests/delete_my_data.sh` | that `delete-my-data` leaves no row or motion file of the user's, and touches no one else's |
-| OSM parsing | `deno test supabase/functions/register-osm-course/osm_test.ts` | what the server makes of OSM API responses |
+| Edge functions | `deno test supabase/functions` | what the server makes of OSM API responses, GolfCourseAPI ids, and who counts as signed in |
 
-The four scripts run against the live project with throwaway users and courses (`supabase/tests/lib.sh` creates and removes them) and need the service-role key, from `$SUPABASE_SERVICE_ROLE_KEY` or the logged-in CLI.
+The scripts run against the live project (they can run side by side) with throwaway users and courses (`supabase/tests/lib.sh` creates and removes them) and need the service-role key, from `$SUPABASE_SERVICE_ROLE_KEY` or the logged-in CLI.
 
 `Tests/AppLogic` is a plain Swift package whose `Sources/AppLogic/` holds **symlinks** to the app's own files, so the tests run the code the app ships, on a Mac, without the Xcode project or the private submodule. A file added there must import nothing beyond Foundation, CoreLocation, CryptoKit and SwiftData. GitHub Actions (`.github/workflows/tests.yml`) runs it, on the Intel macOS image because the arm64 pool is often out of capacity, on every push to main that changes anything besides Markdown; it cannot run the algorithms package (private) or the RLS script (needs the service key).
 
@@ -343,6 +345,23 @@ one-off data statements in 00008, 00009 and 00038 (which named the sole user's i
 those files; the originals are kept in the package repo. All of those migrations were already
 applied, and the CLI tracks applied migrations by version, so editing them changes nothing on the
 live project. A fresh project gets the schema from here and its detector thresholds from the seed.
+
+## Server access rules
+
+The repo is public and so is the publishable key, so the server decides everything:
+
+- **`anon` has no privileges on any table, sequence or function**, and new ones start closed to it
+  (default privileges, 00062). This also protects the client's data: a request sent while the session
+  could not be refreshed goes out under the publishable key, and an empty answer to it would read as
+  "the server has no rows" to code that prunes local copies.
+- **A new function needs its own `grant execute … to authenticated`**; `public` no longer gets it.
+- **An edge function that costs money or reads user-built data asks who is calling** (`_shared/signed-in.ts`):
+  the gateway accepts the publishable key as a valid caller.
+- **Playgroups**: `is_co_member_round` is the one rule for reading another player's round (its owner's own
+  member row carries it, the reader is in the same group, the group is open). A host adds only people who
+  asked to join and never sets their round. Open groups are found with `nearby_playgroups`, which compares
+  positions on the server. `playgroup:<id>` is a private Realtime channel (`is_playgroup_topic`).
+- `course_tees` / `course_tee_holes` are written only by `golfcourse-search`.
 
 ## Key Implementation Patterns
 

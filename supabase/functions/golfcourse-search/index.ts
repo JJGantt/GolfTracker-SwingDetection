@@ -20,6 +20,7 @@
 import { serve } from "https://deno.land/std@0.224.0/http/server.ts"
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0"
 import { toAppId, toProviderId } from "./ids.ts"
+import { signedInUser } from "../_shared/signed-in.ts"
 
 const GOLF_COURSE_API_BASE = "https://api.golfcourseapi.com/v1"
 const MAX_SEARCH_DETAILS = 10
@@ -81,6 +82,8 @@ serve(async (req: Request) => {
   if (req.method === "OPTIONS") {
     return new Response("ok", { headers: corsHeaders })
   }
+
+  if (!await signedInUser(req, admin)) return jsonResponse({ error: "not signed in" }, 401)
 
   let body: RequestBody
   try {
@@ -213,10 +216,10 @@ async function cacheCourse(course: APICourse): Promise<void> {
       teeId = inserted.id
     }
 
-    // Per-hole rows. Do a clean replace: delete existing for this tee, insert
-    // fresh. Cheap (max 18 rows) and avoids partial-update edge cases.
+    // Per-hole rows, written over the ones already there: deleting first
+    // would leave the tee with no holes for a reader in between, and for good
+    // if the insert then failed.
     if (box.holes && box.holes.length > 0) {
-      await admin.from("course_tee_holes").delete().eq("tee_id", teeId)
       const holeRows = box.holes.map((h, idx) => ({
         tee_id: teeId,
         hole_number: idx + 1,
@@ -224,7 +227,8 @@ async function cacheCourse(course: APICourse): Promise<void> {
         yardage: h.yardage,
         handicap: h.handicap,
       }))
-      const { error: holeErr } = await admin.from("course_tee_holes").insert(holeRows)
+      const { error: holeErr } = await admin.from("course_tee_holes")
+        .upsert(holeRows, { onConflict: "tee_id,hole_number" })
       if (holeErr) {
         console.error("cache holes insert failed:", holeErr)
       }

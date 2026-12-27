@@ -23,7 +23,7 @@ r=$(call "$B_TOKEN" -X POST "$U/rest/v1/rpc/detector_config_for_me" -d '{}')
 check "another user's override is not applied" "$(body "$r" | jq --arg k "$KEY" '[.[] | select(.key == $k)] | map(.value) | index(-12345)')" "null"
 
 r=$(call "$A_TOKEN" "$U/rest/v1/detector_config?select=*")
-check "table select returns nothing" "$(body "$r")" "[]"
+check "client cannot read the table" "$(status "$r")" "403"
 r=$(call "$A_TOKEN" -X POST "$U/rest/v1/detector_config" -d "{\"user_id\":\"$A_ID\",\"key\":\"x$TAG\",\"value\":1}")
 check "client cannot insert" "$(status "$r")" "403"
 r=$(call "$PK" -X POST "$U/rest/v1/rpc/detector_config_for_me" -d '{}')
