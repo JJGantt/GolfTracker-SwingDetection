@@ -9,6 +9,9 @@ on:
   pull_request:
     paths-ignore: ['**/*.md']
 
+permissions:
+  contents: read
+
 jobs:
   app-logic:
     # The app's rule logic as a plain Swift package (Tests/AppLogic). It needs

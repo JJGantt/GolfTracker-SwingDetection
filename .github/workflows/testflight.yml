@@ -14,6 +14,11 @@ on:
     tags: ['ios-*']
   workflow_dispatch:
 
+# This repo is public, so anyone signed in to GitHub can download a run's artifacts: the built app is never uploaded
+# as one. TestFlight keeps the build and its symbols (uploadSymbols).
+permissions:
+  contents: read
+
 concurrency:
   group: testflight
   cancel-in-progress: false    # never kill a half-finished upload
@@ -132,13 +137,3 @@ jobs:
             --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER_ID" 2>&1 | tail -15
           xcrun altool --upload-app -f "$IPA" -t ios \
             --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER_ID" 2>&1 | tail -15
-
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: ios-build-${{ github.run_number }}
-          path: |
-            /tmp/export/*.ipa
-            /tmp/GolfTracker.xcarchive/dSYMs
-          retention-days: 14
-          if-no-files-found: warn
