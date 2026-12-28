@@ -417,6 +417,7 @@ struct HolePlayView: View {
     // MARK: - Body
     var body: some View {
         contentWithModifiers
+            .modifier(CompassWhileOnScreen())
             .onAppear {
                 locationManager.requestPermission()
 
@@ -463,6 +464,8 @@ struct HolePlayView: View {
             store.currentRoundId = nil
         }
         .onChange(of: currentHoleNumber) { _, newNumber in
+            // An aim taken on one hole never goes on another hole's stroke.
+            trajectoryHeading = nil
             updateMapPosition()
             if let uid = AuthManager.shared.currentUserId {
                 PlaygroupChannel.shared.updateCurrentHole(newNumber, userId: uid)
@@ -585,8 +588,12 @@ struct HolePlayView: View {
         // Compass only. The old fallback synthesised "bearing to hole + 45°"
         // when no heading was available — test scaffolding that wrote a
         // fabricated aim into a real stroke record. With no compass fix there
-        // is no aim to capture, so leave it unset.
-        guard let realHeading = locationManager.heading else { return }
+        // is no aim to capture, so leave it unset. `CompassWhileOnScreen`
+        // keeps the compass running for this.
+        guard let realHeading = locationManager.compass.degrees else {
+            ClientEventLogger.log("aim.capture.failed", level: .error)
+            return
+        }
         trajectoryHeading = realHeading
     }
 
@@ -847,5 +854,32 @@ struct HolePlayView: View {
             excludingRoundId: round.id,
             holeNumber: hole.number
         )
+    }
+}
+
+/// Runs the compass while the view is on screen and the app is not in the
+/// background, so the aim button always has a reading and a pocketed phone
+/// does not pay for one.
+private struct CompassWhileOnScreen: ViewModifier {
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var isOnScreen = false
+    @State private var isHolding = false
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear { isOnScreen = true; update() }
+            .onDisappear { isOnScreen = false; update() }
+            .onChange(of: scenePhase) { _, _ in update() }
+    }
+
+    private func update() {
+        let shouldHold = isOnScreen && scenePhase != .background
+        guard shouldHold != isHolding else { return }
+        isHolding = shouldHold
+        if shouldHold {
+            LocationManager.shared.beginCompass()
+        } else {
+            LocationManager.shared.endCompass()
+        }
     }
 }

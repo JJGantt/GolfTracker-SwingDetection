@@ -274,7 +274,7 @@ Four sites invented a heading and were all removed:
 - iOS `captureAimDirection` — synthesised **bearing-to-hole + 45°** with no compass fix
 - iOS `recordStroke` — defaulted to a literal `0°`
 
-`Stroke.trajectoryHeading` is now swing-derived or nil, never invented.
+`Stroke.trajectoryHeading` is swing-derived, a compass aim captured with the phone's aim button, or nil, never invented.
 
 ### The real algorithm shipped
 `Stroke.trajectoryHeading` now comes from the swing itself: the detector's swing direction

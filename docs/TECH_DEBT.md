@@ -120,12 +120,3 @@ calling thread) and opening Stats with a long history (`StatsEngine.compute` run
 - **`client_events` has no retention.** 281,000 rows, 102 MB of the project's 140 MB (2026-12-27).
 - **`upsert_course_height_cells` trusts its caller.** Any signed-in user can merge any altitude into a
   shared course's map until the next re-solve, which rebuilds the course from readings and drops it.
-
----
-
-## The phone's blue aim button does nothing
-
-`HolePlayView.captureAimDirection` copies `LocationManager.heading`, which nothing sets: the compass
-publishes on `LocationManager.compass`, and only while a screen holds `beginCompass()`. A stroke's
-heading is meant to come from the swing or be empty, never the compass, so the button either goes or
-gets a different job. That is a design choice, so it is left as it is.
