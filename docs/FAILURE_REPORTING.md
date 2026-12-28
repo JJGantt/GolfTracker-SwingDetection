@@ -82,7 +82,9 @@ error as `cause:`. The account goes with the first of a run of the same failure 
 At the next launch (`CrashReporter`), each with its stack, device and the steps before it:
 
 - `app.crashed`. On the phone MetricKit hands it over with every thread, up to a day later. The watch has no
-  MetricKit: a signal handler writes the stack of the thread that crashed. A stack overflow leaves none.
+  MetricKit, and a real watch ends an app the moment it asks to handle a crash signal, so there only an exception
+  leaves a stack and any other crash is one of the endings below.
+- `app.diedStarting` when it ended before it had finished starting, so it does not open. The next launch sends this first.
 - `app.endedMidRound` when it ended while recording a round (with its last memory, processor share, heat and
   whether it was on screen: `RecordingVitals`, saved every 30 s). On the phone, one that ended on screen is
   written twice: at the launch, and again with its steps once MetricKit has had 30 s to say it was a crash.

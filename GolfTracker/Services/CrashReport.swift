@@ -10,10 +10,12 @@
 // so a name made from someone's data does not compile. An exception's own message can quote data, so it is left out
 // unless the app says it is only ever its owner's (`ownerOnly`).
 //
-// iPhone: MetricKit hands over crashes, hangs, CPU and disk kills with every thread, at a later launch. The watch
-// and app extensions have no MetricKit, so there a signal handler writes the stack of the thread that crashed to a
-// file opened beforehand, read at the next start. Neither sees a kill for memory, or a watch app stopped by the
-// watchdog: a process that ended in front with nothing said is reported as `ended`, with its steps.
+// iPhone: MetricKit hands over crashes, hangs, CPU and disk kills with every thread, at a later launch. App extensions
+// have no MetricKit, so there a signal handler writes the stack of the thread that crashed to a file opened beforehand,
+// read at the next start. THE WATCH ALLOWS NEITHER: watchOS ends an app the moment it asks to handle a fatal signal
+// (the simulator does not), so only an exception leaves its stack there. A process that ended in front with nothing
+// said, for any reason, is reported as `ended`, with its steps; so is one that died before it had finished starting
+// (`front` false), and that report is given time to leave before the launch that sends it goes on.
 import Foundation
 import os
 #if os(iOS) && canImport(MetricKit)
@@ -114,16 +116,40 @@ public struct CrashReport: Codable, Equatable, Sendable {
     /// Reports what ended earlier runs, and watches this one. `ownerOnly`: nobody but the owner runs this app, so the
     /// system's own sentences (an exception's message) may go with a report.
     public static func start(ownerOnly: Bool = false, _ send: @escaping @Sendable (CrashReport) -> Void) {
+        startOnly(ownerOnly: ownerOnly, send)
+        ready()
+    }
+
+    /// `start` for an app that sends what it was told only after this returns. It calls `ready()` once it has.
+    public static func startOnly(ownerOnly: Bool = false, _ send: @escaping @Sendable (CrashReport) -> Void) {
         Trail.shared.begin()
         #if os(iOS) && canImport(MetricKit)
         if !isExtension {
             Metrics.shared.start(ownerOnly, send)
+            Trail.shared.settle(only: { Trail.diedStarting($0) }, ownerOnly, send)
             Trail.shared.settle(waiting: 30, ownerOnly, send)   // MetricKit may be about to say what ended the last run
             return
         }
         #endif
-        Trail.shared.settle(waiting: 0, ownerOnly, send)
+        Trail.shared.settle(ownerOnly, send)
+    }
+
+    /// When an earlier run died while starting, this one may be about to as well, so its report gets a few seconds to
+    /// leave first. Then the crash handlers, and the mark that this run got as far as its first turn of the main loop.
+    public static func ready() {
+        if Trail.shared.toldOfStart, Thread.isMainThread {
+            let until = Date().addingTimeInterval(4)
+            let timer = Timer(fire: until, interval: 0, repeats: false) { _ in }   // a run loop with nothing in it returns at once
+            RunLoop.main.add(timer, forMode: .default)
+            while Date() < until, RunLoop.main.run(mode: .default, before: until) {}
+            timer.invalidate()
+        }
+        #if os(iOS) && canImport(MetricKit)
+        if isExtension { Handler.install(in: Trail.shared) }
+        #else
         Handler.install(in: Trail.shared)
+        #endif
+        DispatchQueue.main.async { Trail.shared.add(Trail.started, nil) }
     }
 
     static let launched = Date()
@@ -158,10 +184,13 @@ public struct CrashReport: Codable, Equatable, Sendable {
 // MARK: - the steps on disk
 
 /// One file a run, a line a step, so what a run was doing outlives it. A file is `<start ms>-<pid>.steps`; its first
-/// line is the build, version, system and the address of a system function, which is the same until the next restart.
+/// line is the build, version, system, the address of a system function, which is the same until the next restart, and
+/// whether this run says so once it has started (a build before that step does not, nor one iOS launched ahead of
+/// need, which it may drop unstarted).
 final class Trail: @unchecked Sendable {
     static let shared = Trail()
     static let keep = 60
+    static let started = "started"
     #if DEBUG
     static let debug = true
     #else
@@ -174,12 +203,17 @@ final class Trail: @unchecked Sendable {
     private var file: FileHandle?
     private var inFront = false
     private var begun = false
+    private var told = false
+    /// A run that died while starting has been reported by this one.
+    var toldOfStart: Bool { lock.lock(); defer { lock.unlock() }; return told }
 
     init(dir: URL = (FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0])
             .appendingPathComponent("crash-reports-\(Bundle.main.bundleIdentifier ?? "app")")) {
         self.dir = dir
         stem = "\(Int(Date().timeIntervalSince1970 * 1000))-\(getpid())"
     }
+
+    static let prewarmed = ProcessInfo.processInfo.environment["ActivePrewarm"] == "1"
 
     var front: Bool { lock.lock(); defer { lock.unlock() }; return inFront }
 
@@ -194,7 +228,8 @@ final class Trail: @unchecked Sendable {
         #endif
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: attributes)
         let url = dir.appendingPathComponent("\(stem).steps")
-        let head = [CrashReport.build ?? "", CrashReport.version ?? "", CrashReport.system, String(Images.anchor)].joined(separator: "\t") + "\n"
+        let head = [CrashReport.build ?? "", CrashReport.version ?? "", CrashReport.system, String(Images.anchor),
+                    Self.prewarmed ? "" : Self.started].joined(separator: "\t") + "\n"
         FileManager.default.createFile(atPath: url.path, contents: Data(head.utf8), attributes: attributes)
         file = try? FileHandle(forWritingTo: url)
         _ = try? file?.seekToEnd()
@@ -248,7 +283,7 @@ final class Trail: @unchecked Sendable {
     // MARK: earlier runs
 
     struct Run {
-        var stem: String, pid: Int, started: Date, build: String, version: String, system: String, anchor: String
+        var stem: String, pid: Int, started: Date, build: String, version: String, system: String, anchor: String, marksStart = false
         var steps: [(Date, String, Double?)]
         var endedInFront: Bool { steps.last { $0.1 == "front" || $0.1 == "back" }?.1 == "front" }
         func before(_ end: Date) -> [CrashReport.Step] { steps.filter { $0.0 <= end.addingTimeInterval(1) }.suffix(Trail.keep).map { .init(ago: Trail.tenth(end.timeIntervalSince($0.0)), name: $0.1, number: $0.2) } }
@@ -261,25 +296,28 @@ final class Trail: @unchecked Sendable {
             guard parts.count == 2, let ms = Double(parts[0]), let pid = Int(parts[1]),
                   let text = try? String(contentsOf: dir.appendingPathComponent(n), encoding: .utf8) else { return nil }
             var lines = text.split(separator: "\n", omittingEmptySubsequences: true).map { $0.split(separator: "\t", omittingEmptySubsequences: false).map(String.init) }
-            guard let head = lines.first, head.count == 4 else { return nil }
+            guard let head = lines.first, head.count >= 4 else { return nil }
             lines.removeFirst()
             let steps = lines.compactMap { l -> (Date, String, Double?)? in l.count == 3 ? Double(l[0]).map { (Date(timeIntervalSince1970: $0), l[1], Double(l[2])) } : nil }
-            return Run(stem: s, pid: pid, started: Date(timeIntervalSince1970: ms / 1000), build: head[0], version: head[1], system: head[2], anchor: head[3], steps: steps)
+            return Run(stem: s, pid: pid, started: Date(timeIntervalSince1970: ms / 1000), build: head[0], version: head[1], system: head[2], anchor: head[3], marksStart: head.count > 4 && head[4] == Self.started, steps: steps)
         }
     }
 
     /// What ended each run not settled yet: its own crash file, or nothing at all while it was in front. A run is
     /// settled once: `<stem>.done` marks it, and its steps stay for MetricKit, which can speak a day later.
-    func settle(waiting: Double, _ ownerOnly: Bool, _ send: @escaping @Sendable (CrashReport) -> Void) {
+    /// `only`: just the runs it picks, the rest being left for later.
+    func settle(waiting: Double = 0, only: (@Sendable (Run) -> Bool)? = nil, _ ownerOnly: Bool, _ send: @escaping @Sendable (CrashReport) -> Void) {
         let work = { @Sendable [self] in
             let all = runs()
-            for run in all where !exists(run.stem, "done") {
+            for run in all where !exists(run.stem, "done") && only?(run) != false {
+                let starting = Self.diedStarting(run)
+                if starting { lock.lock(); told = true; lock.unlock() }
                 if let r = Handler.read(run, in: self, ownerOnly) { send(r) }
-                else if !Self.debug, Self.killed(run) {
+                else if starting || (!Self.debug && Self.killed(run)) {
                     var r = CrashReport("ended")
                     let end = run.steps.last?.0 ?? run.started
                     r.version = run.version; r.build = run.build; r.os = run.system; r.device = CrashReport.model
-                    r.front = true; r.up_s = Self.tenth(end.timeIntervalSince(run.started)); r.steps = run.before(end)
+                    r.front = !starting; r.up_s = Self.tenth(end.timeIntervalSince(run.started)); r.steps = run.before(end)
                     send(r)
                 }
                 settled(run.stem)
@@ -293,6 +331,10 @@ final class Trail: @unchecked Sendable {
     static func killed(_ run: Run) -> Bool {
         run.endedInFront && run.build == (CrashReport.build ?? "") && run.anchor == String(Images.anchor)
     }
+
+    /// Gone before the first turn of its main loop: whatever ended it, the app does not open. The build may have
+    /// changed since, which is what a fix does.
+    static func diedStarting(_ run: Run) -> Bool { run.marksStart && !run.steps.contains { $0.1 == started } }
 
     func url(_ stem: String, _ ext: String) -> URL { dir.appendingPathComponent("\(stem).\(ext)") }
     func exists(_ stem: String, _ ext: String) -> Bool { FileManager.default.fileExists(atPath: url(stem, ext).path) }
@@ -346,11 +388,14 @@ enum Images {
     }
 }
 
-// MARK: - a crash caught in the process (watch, extensions)
+// MARK: - a crash caught in the process (extensions; on the watch, exceptions only)
 
 /// Writes the crashed thread's addresses as the process dies. In a signal handler nothing may allocate or lock, so
 /// everything it touches is made at start: an open file and a buffer. It then lets the crash go on, so the system
-/// still writes its own report. Not caught: the stack running out (a second stack is not allowed on the watch), a kill.
+/// still writes its own report. Not caught: the stack running out, a kill.
+///
+/// NEVER A SIGNAL HANDLER ON THE WATCH: there `sigaction` (and `signal`, which calls it) for a fatal signal is refused by
+/// the kernel, and libc then crashes the app ("sigaction on fatal signals is not supported"). The simulator allows it.
 enum Handler {
     static let signals: [Int32] = [SIGABRT, SIGBUS, SIGFPE, SIGILL, SIGSEGV, SIGSYS, SIGTRAP]
     static let deepest = 200
@@ -360,15 +405,11 @@ enum Handler {
     nonisolated(unsafe) static var trail: Trail?
 
     static func install(in t: Trail) {
-        guard fd < 0 else { return }
+        guard trail == nil else { return }
         trail = t
         // The app's own binaries and where they sit; the system's are found again at the next start.
         let own = Images.loaded().filter { $0.path.hasPrefix(Bundle.main.bundlePath) || $0.path == Bundle.main.executablePath }
         try? own.map { "\($0.name)\t\($0.uuid)\t\($0.base)" }.joined(separator: "\n").write(to: t.url(t.stem, "images"), atomically: true, encoding: .utf8)
-        buffer = .allocate(capacity: deepest + 8)
-        buffer.initialize(repeating: 0, count: deepest + 8)
-        pair.initialize(repeating: 0, count: 2)
-        fd = Darwin.open(t.url(t.stem, "crash").path, O_WRONLY | O_CREAT | O_TRUNC, 0o600)
         NSSetUncaughtExceptionHandler { e in
             // Called in the ordinary way, before the abort that follows, so this may allocate.
             guard let t = Handler.trail else { return }
@@ -376,14 +417,21 @@ enum Handler {
                                        "frames": e.callStackReturnAddresses.map { $0.uint64Value }]
             try? JSONSerialization.data(withJSONObject: said).write(to: t.url(t.stem, "exception"))
         }
+        #if !os(watchOS)
+        buffer = .allocate(capacity: deepest + 8)
+        buffer.initialize(repeating: 0, count: deepest + 8)
+        pair.initialize(repeating: 0, count: 2)
+        fd = Darwin.open(t.url(t.stem, "crash").path, O_WRONLY | O_CREAT | O_TRUNC, 0o600)
         for s in signals {
             var a = sigaction()
             a.__sigaction_u.__sa_sigaction = { sig, info, context in Handler.caught(sig, info, context) }
             a.sa_flags = SA_SIGINFO
             sigaction(s, &a, nil)
         }
+        #endif
     }
 
+    #if !os(watchOS)
     static func caught(_ sig: Int32, _ info: UnsafeMutablePointer<__siginfo>?, _ context: UnsafeMutableRawPointer?) {
         let b = buffer
         var n = 0
@@ -411,22 +459,26 @@ enum Handler {
         _ = Darwin.write(fd, b, (4 + n) * 8)
         signal(sig, SIG_DFL)
     }
+    #endif
 
     static func read(_ run: Trail.Run, in t: Trail, _ ownerOnly: Bool) -> CrashReport? {
-        guard let d = try? Data(contentsOf: t.url(run.stem, "crash")), d.count >= 32 else { return nil }
+        var r = CrashReport("crash"), frames: [UInt64] = [], link = false
+        let d = (try? Data(contentsOf: t.url(run.stem, "crash"))) ?? Data()
         let words = d.withUnsafeBytes { p in (0..<d.count / 8).map { p.loadUnaligned(fromByteOffset: $0 * 8, as: UInt64.self) } }
-        guard words[0] == 0x4352_4153_4831 else { return nil }
-        var r = CrashReport("crash")
-        r.signal = Int(words[1]); r.exception_code = Int(words[2])
-        var frames = Array(words.dropFirst(4).prefix(Int(words[3])))
-        // The link register is the caller only until the function makes a call of its own. When it is not simply the next
-        // frame again, the responder decides, from the functions the two are in (`link`).
-        var link = frames.count > 1
-        if frames.count > 2, frames[1] == frames[2] { frames.remove(at: 1); link = false }
-        if let e = try? JSONSerialization.jsonObject(with: Data(contentsOf: t.url(run.stem, "exception"))) as? [String: Any] {
+        let caught = words.count >= 4 && words[0] == 0x4352_4153_4831
+        if caught {
+            r.signal = Int(words[1]); r.exception_code = Int(words[2])
+            frames = Array(words.dropFirst(4).prefix(Int(words[3])))
+            // The link register is the caller only until the function makes a call of its own. When it is not simply the next
+            // frame again, the responder decides, from the functions the two are in (`link`).
+            link = frames.count > 1
+            if frames.count > 2, frames[1] == frames[2] { frames.remove(at: 1); link = false }
+        }
+        let thrown = t.url(run.stem, "exception")
+        if let e = try? JSONSerialization.jsonObject(with: Data(contentsOf: thrown)) as? [String: Any] {
             r.exception = .init(name: e["name"] as? String, class: e["class"] as? String, message: ownerOnly ? e["message"] as? String : nil)
             if let f = e["frames"] as? [NSNumber], !f.isEmpty { frames = f.map(\.uint64Value); link = false }   // where it was thrown, not where it aborted
-        }
+        } else if !caught { return nil }
         var bases = ((try? String(contentsOf: t.url(run.stem, "images"), encoding: .utf8)) ?? "").split(separator: "\n").compactMap { l -> Images.Loaded? in
             let p = l.split(separator: "\t").map(String.init)
             return p.count == 3 ? UInt(p[2]).map { .init(name: p[0], path: "", uuid: p[1], base: $0) } : nil
@@ -442,7 +494,7 @@ enum Handler {
             out.append([i, Int(a - UInt64(l.base))])
             if !own.contains(l.uuid), let n = Images.name(UInt(a)) { syms["\(i):\(Int(a - UInt64(l.base)))"] = n }
         }
-        let end = (try? FileManager.default.attributesOfItem(atPath: t.url(run.stem, "crash").path)[.modificationDate] as? Date) ?? run.steps.last?.0 ?? run.started
+        let end = (try? FileManager.default.attributesOfItem(atPath: (caught ? t.url(run.stem, "crash") : thrown).path)[.modificationDate] as? Date) ?? run.steps.last?.0 ?? run.started
         r.images = images; r.threads = [.init(crashed: true, link: link ? true : nil, frames: out)]; r.syms = syms.isEmpty ? nil : syms
         r.version = run.version; r.build = run.build; r.os = run.system; r.device = CrashReport.model
         r.up_s = Trail.tenth(end.timeIntervalSince(run.started)); r.front = run.endedInFront; r.steps = run.before(end)

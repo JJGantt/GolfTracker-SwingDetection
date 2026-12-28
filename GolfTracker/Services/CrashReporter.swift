@@ -5,7 +5,8 @@ import Supabase
 /// device, and the last things the app did before it.
 ///
 /// - `app.crashed`: a crash. On the phone MetricKit hands it over with every thread, a while after the launch; on the
-///   watch the app writes the stack of the thread that crashed as it goes, read at the next launch.
+///   watch only an exception leaves its stack, read at the next launch, and any other crash is one of the endings below.
+/// - `app.diedStarting`: it ended before it had finished starting, so it does not open. The next launch says so first.
 /// - `app.endedMidRound`: it ended while recording a round, on screen or not (`RecordingVitals`).
 /// - `app.endedInFront`: it ended on screen and left nothing: the system killed it, or the user closed it from the
 ///   switcher. The two look the same from here.
@@ -38,7 +39,7 @@ final class CrashReporter {
         defaults.set(false, forKey: Self.inFrontKey)
 
         let atLaunch = AtLaunch()
-        CrashReport.start { r in
+        CrashReport.startOnly { r in
             if atLaunch.take(r) { return }
             Self.log(r, previous: previous, vitals: r.kind == "ended" ? vitals : nil)
         }
@@ -54,6 +55,7 @@ final class CrashReporter {
         // Recording ends with the round, so readings left behind mean the round was still going. Nothing else said so:
         // it ended off screen, or on the phone, where what ended it is told later.
         if reports.isEmpty, let vitals { Self.endedMidRound(nil, previous: previous, vitals: vitals) }
+        CrashReport.ready()
     }
 
     nonisolated private static func log(_ r: CrashReport, previous: String?, vitals: RecordingVitals?) {
@@ -61,6 +63,7 @@ final class CrashReporter {
         let event: String, error: String
         switch r.kind {
         case "crash": (event, error) = ("app.crashed", r.termination ?? "signal \(r.signal ?? 0), exception \(r.exception_type ?? 0)")
+        case "ended" where r.front == false: (event, error) = ("app.diedStarting", "the app ended before it had finished starting")
         case "ended": (event, error) = ("app.endedInFront", "the app ended while it was on screen")
         case "hang": (event, error) = ("app.hung", "the screen froze")
         default: (event, error) = ("app.overused", "too much \(r.kind)")
