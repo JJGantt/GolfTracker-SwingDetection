@@ -688,7 +688,9 @@ final class SupabaseSync: @unchecked Sendable {
         retryTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(delay))
             guard !Task.isCancelled else { return }
-            self?.pump()
+            // Not `pump`, which reads the wall clock: set back during the
+            // sleep, it would refuse, and nothing else would try again.
+            self?.flush()
         }
     }
 

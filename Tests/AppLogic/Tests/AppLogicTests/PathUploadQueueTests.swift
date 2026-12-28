@@ -47,6 +47,19 @@ final class PathUploadQueueTests: XCTestCase {
         XCTAssertNil(again.loadFailure)
     }
 
+    func testAFileThatCannotBeReadIsSetAsideNotWrittenOver() throws {
+        PathUploadQueue(url: file).append(row("a"))
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: file.path)
+        let queue = PathUploadQueue(url: file)
+        XCTAssertNotNil(queue.loadFailure)
+        queue.append(row("b"))
+        XCTAssertEqual(PathUploadQueue(url: file).rows, [row("b")])
+        let aside = try XCTUnwrap(FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)
+            .first { $0.lastPathComponent.contains("unreadable") })
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: aside.path)
+        XCTAssertEqual(PathUploadQueue(url: aside).rows, [row("a")])
+    }
+
     func testTheOlderFileIsTakenOverOnce() throws {
         let legacy = dir.appendingPathComponent("old.json")
         // As older builds wrote it: an array, with the ids and nulls of the time.

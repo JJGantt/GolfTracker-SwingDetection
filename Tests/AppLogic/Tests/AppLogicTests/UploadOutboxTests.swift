@@ -113,6 +113,19 @@ final class UploadOutboxTests: XCTestCase {
         XCTAssertEqual(server.reported, ["damaged 1"])
     }
 
+    func testAnItemThatCannotBeReadYetIsKeptForTheNextLaunch() throws {
+        let offline = Server([.retryLater(reason: "offline")]), first = outbox(offline)
+        first.add(item("a"), body: Data("1".utf8))
+        until { offline.sent.count == 1 }
+        let description = dir.appendingPathComponent("0000000001.json").path
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: description)
+        let locked = Server()
+        XCTAssertEqual(outbox(locked).count, 0)
+        XCTAssertEqual(locked.reported, ["damaged 1"])
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: description)
+        XCTAssertEqual(outbox(Server()).count, 1)
+    }
+
     // MARK: What an answer means
 
     func testADuplicateMeansItIsAlreadyThere() {

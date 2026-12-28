@@ -167,7 +167,9 @@ final class UploadOutbox: @unchecked Sendable {
         retryTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(delay))
             guard !Task.isCancelled else { return }
-            self?.pump()
+            // Not `pump`, which reads the wall clock: set back during the
+            // sleep, it would refuse, and nothing else would try again.
+            self?.flush()
         }
     }
 
@@ -190,7 +192,14 @@ final class UploadOutbox: @unchecked Sendable {
         for number in Set(files.compactMap { Int($0.deletingPathExtension().lastPathComponent) }).sorted() {
             nextNumber = max(nextNumber, number + 1)
             let body = (try? FileManager.default.attributesOfItem(atPath: file(number, "body").path))?[.size] as? Int
-            guard let data = try? Data(contentsOf: file(number, "json")) else {
+            let description = file(number, "json")
+            guard let data = try? Data(contentsOf: description) else {
+                if FileManager.default.fileExists(atPath: description.path) {
+                    // There but unreadable, as files are before the first
+                    // unlock after a restart: left for the next launch.
+                    damaged += 1
+                    continue
+                }
                 // Killed between the two writes: never queued.
                 removeFiles(number)
                 continue

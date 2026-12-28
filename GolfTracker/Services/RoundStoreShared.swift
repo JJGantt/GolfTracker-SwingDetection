@@ -194,7 +194,7 @@ extension RoundStoreShared {
                     if LocationManager.shared.freshLocation != nil { break }
                     try? await Task.sleep(nanoseconds: 400_000_000)
                 }
-                guard let coordinate = LocationManager.shared.location?.coordinate else {
+                guard let coordinate = LocationManager.shared.freshLocation?.coordinate else {
                     ClientEventLogger.log("round.start.noGPSAfterWait")
                     roundStartStatus = nil
                     startManualQuickRound()

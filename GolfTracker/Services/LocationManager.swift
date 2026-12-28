@@ -610,6 +610,8 @@ final class LocationManager: NSObject, ObservableObject {
         var batches = 0
         while !pathQueue.rows.isEmpty, batches < 40 {
             batches += 1
+            // Another flush has the queue: wait for it rather than leave early.
+            if pathFlushInFlight { try? await Task.sleep(for: .seconds(1)) }
             guard await flushOneChunk() else { return }
         }
     }

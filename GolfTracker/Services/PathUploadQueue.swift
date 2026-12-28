@@ -59,6 +59,10 @@ final class PathUploadQueue {
             if rows.count < lines.count { loadFailure = "\(lines.count - rows.count) of \(lines.count) rows unreadable" }
             // A broken last line has no newline, and the next row would join it.
             if data.last != UInt8(ascii: "\n") || rows.count < lines.count { rewrite() }
+        } else if FileManager.default.fileExists(atPath: url.path) {
+            // Set aside, since the next row would write over it.
+            loadFailure = "the queue file is unreadable"
+            try? FileManager.default.moveItem(at: url, to: url.appendingPathExtension("unreadable-\(UUID().uuidString)"))
         }
         if let legacyURL, let data = try? Data(contentsOf: legacyURL) {
             if let old = try? JSONDecoder().decode([PathUploadRow].self, from: data) {

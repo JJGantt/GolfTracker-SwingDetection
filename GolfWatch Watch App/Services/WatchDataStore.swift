@@ -26,6 +26,12 @@ class WatchDataStore: ObservableObject {
     /// would re-introduce the stale-read bug.
     var modelContext: ModelContext? { sharedContext }
 
+    /// Set when the app comes back from a crash mid-round; the home screen
+    /// opens the round and clears it.
+    @Published var reopenRound = false
+    /// The detection behind each auto-added stroke, for undo.
+    var autoAddedSwings = AutoAddedSwings()
+
     /// Drives the active round screen. **Now derived** from the rounds in
     /// SwiftData (most recent round started within `currentRoundMaxAgeSeconds`)
     /// rather than being explicitly written by start/resume code paths. This
@@ -33,11 +39,6 @@ class WatchDataStore: ObservableObject {
     /// inserted via Realtime sync from the phone immediately appears as
     /// current on the watch (and vice versa) without any explicit handoff.
     /// `refreshCurrentRound()` re-evaluates the query and updates this id.
-    /// Set when the app comes back from a crash mid-round; the home screen
-    /// opens the round and clears it.
-    @Published var reopenRound = false
-    /// The detection behind each auto-added stroke, for undo.
-    var autoAddedSwings = AutoAddedSwings()
     @Published private(set) var currentRoundId: UUID?
     // Note: this used to have a didSet that read `round.locationTestModeEnabled`
     // (a legacy per-round flag) and called `LocationManager.setTestModeEnabled`.
