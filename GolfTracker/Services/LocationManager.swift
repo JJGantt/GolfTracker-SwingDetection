@@ -802,6 +802,6 @@ extension LocationManager: @preconcurrency CLLocationManagerDelegate {
         // answer. Anything else is a round with no position.
         let code = (error as? CLError)?.code
         guard code != .locationUnknown, code != .denied else { return }
-        ClientEventLogger.log("location.update.failed", detail: ["error": .string("\(error)")])
+        ClientEventLogger.log("location.update.failed", detail: ["error": .string("\(error)")], cause: error)
     }
 }

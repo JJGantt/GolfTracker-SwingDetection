@@ -122,7 +122,7 @@ final class PlaygroupChannel: ObservableObject {
             members = try await PlaygroupService.shared.members(of: playgroupId)
         } catch {
             dprint("📡 [PlaygroupChannel] members fetch failed: \(error.localizedDescription)")
-            ClientEventLogger.log("playgroup.members.fetch.failed", detail: ["error": ClientEventLogger.describe(error)])
+            ClientEventLogger.log("playgroup.members.fetch.failed", detail: ["error": ClientEventLogger.describe(error)], cause: error)
             members = []
         }
 
@@ -258,7 +258,7 @@ final class PlaygroupChannel: ObservableObject {
                 byUser[m.userId] = rows
             } catch {
                 dprint("📡 [PlaygroupChannel] stroke fetch for \(m.userId.prefix(8))… failed: \(error.localizedDescription)")
-                ClientEventLogger.log("playgroup.strokes.fetch.failed", detail: ["error": ClientEventLogger.describe(error)])
+                ClientEventLogger.log("playgroup.strokes.fetch.failed", detail: ["error": ClientEventLogger.describe(error)], cause: error)
             }
         }
         otherStrokes = byUser
@@ -307,7 +307,7 @@ final class PlaygroupChannel: ObservableObject {
             presence = presence.filter { validIds.contains($0.key) }
         } catch {
             dprint("📡 [PlaygroupChannel] members refresh failed: \(error.localizedDescription)")
-            ClientEventLogger.log("playgroup.members.refresh.failed", detail: ["error": ClientEventLogger.describe(error)])
+            ClientEventLogger.log("playgroup.members.refresh.failed", detail: ["error": ClientEventLogger.describe(error)], cause: error)
         }
     }
 
@@ -480,7 +480,7 @@ final class PlaygroupChannel: ObservableObject {
             )
         } catch {
             dprint("📡 [PlaygroupChannel] scorecard fetch for \(userId.prefix(8))… failed: \(error.localizedDescription)")
-            ClientEventLogger.log("playgroup.scorecard.fetch.failed", detail: ["error": ClientEventLogger.describe(error)])
+            ClientEventLogger.log("playgroup.scorecard.fetch.failed", detail: ["error": ClientEventLogger.describe(error)], cause: error)
             return nil
         }
     }
@@ -536,7 +536,7 @@ extension PlaygroupChannel.ScorecardPlayer {
                 teeHoles = map
             } catch {
                 // The card renders without the tee columns.
-                ClientEventLogger.log("playgroup.scorecard.tee.failed", detail: ["error": ClientEventLogger.describe(error)])
+                ClientEventLogger.log("playgroup.scorecard.tee.failed", detail: ["error": ClientEventLogger.describe(error)], cause: error)
             }
         }
 

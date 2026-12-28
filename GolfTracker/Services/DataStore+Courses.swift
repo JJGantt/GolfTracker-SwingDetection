@@ -90,7 +90,7 @@ extension DataStore {
             ClientEventLogger.log("blob.request.fetchCourse.error", detail: [
                 "courseId": .string(courseId.uuidString),
                 "error": .string("\(error)")
-            ])
+            ], cause: error)
             return nil
         }
     }

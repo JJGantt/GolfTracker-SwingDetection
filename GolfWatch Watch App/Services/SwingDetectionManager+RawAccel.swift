@@ -147,7 +147,7 @@ extension SwingDetectionManager {
                     ClientEventLogger.log("rawAccel.stream.ended", detail: [
                         "error": .string("\(error)"),
                         "batches": .integer(batchCount)
-                    ])
+                    ], cause: error)
                     self.phoneLog("[SwingDetection] CMBatchedSensor stream ended: \(error)")
                 }
                 ClientEventLogger.log("rawAccel.stream.loopExited", detail: [

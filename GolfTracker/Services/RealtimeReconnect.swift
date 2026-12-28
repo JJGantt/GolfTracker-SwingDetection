@@ -72,7 +72,7 @@ extension RealtimeChannelV2 {
                 ClientEventLogger.log("\(label).subscribe.failed", detail: [
                     "error": .string("\(error)"),
                     "backoffSec": .double(backoff)
-                ])
+                ], cause: error)
                 let sleepNs = UInt64(backoff * 1_000_000_000)
                 try? await Task.sleep(nanoseconds: sleepNs)
                 backoff = min(backoff * 2, maxBackoff)

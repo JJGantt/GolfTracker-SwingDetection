@@ -1,0 +1,1 @@
+../../../../GolfTracker/Services/FailureDetail.swift

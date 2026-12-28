@@ -92,7 +92,7 @@ final class WorkoutManager: NSObject, ObservableObject {
             let errMsg = error?.localizedDescription ?? "none"
             dprint("⌚ [WorkoutManager] requestAuthorization completed: success=\(success) error=\(errMsg)")
             if !success {
-                ClientEventLogger.log("workout.authorization.failed", detail: ["error": .string(errMsg)])
+                ClientEventLogger.log("workout.authorization.failed", detail: ["error": .string(errMsg)], cause: error)
             }
             // HealthKit calls back on a background queue, and every caller's
             // next step is `startWorkout()`, which publishes `isWorkoutActive`.
@@ -162,7 +162,7 @@ final class WorkoutManager: NSObject, ObservableObject {
                         manager.isCollecting = ok
                         if !ok {
                             manager.lastFailure = "beginCollection: \(message)"
-                            ClientEventLogger.log("workout.beginCollection.failed", detail: ["error": .string(message)])
+                            ClientEventLogger.log("workout.beginCollection.failed", detail: ["error": .string(message)], cause: err)
                         }
                         manager.refreshKeepAlive()
                     }
@@ -178,7 +178,7 @@ final class WorkoutManager: NSObject, ObservableObject {
             }
         } catch {
             dprint("⌚ [WorkoutManager] Failed to start workout: \(error.localizedDescription)")
-            ClientEventLogger.log("workout.start.failed", detail: ["error": ClientEventLogger.describe(error)])
+            ClientEventLogger.log("workout.start.failed", detail: ["error": ClientEventLogger.describe(error)], cause: error)
             lastFailure = "session init: \(error.localizedDescription)"
             refreshKeepAlive()
         }
@@ -200,7 +200,7 @@ final class WorkoutManager: NSObject, ObservableObject {
             refreshKeepAlive()
             WatchDataStore.shared.reopenRound = true
         } catch {
-            ClientEventLogger.log("workout.recover.failed", detail: ["error": ClientEventLogger.describe(error)])
+            ClientEventLogger.log("workout.recover.failed", detail: ["error": ClientEventLogger.describe(error)], cause: error)
         }
     }
 
@@ -278,7 +278,7 @@ extension WorkoutManager: HKWorkoutSessionDelegate {
     nonisolated func workoutSession(_ workoutSession: HKWorkoutSession,
                        didFailWithError error: Error) {
         dprint("⌚ [WorkoutManager] HKWorkoutSession FAILED: \(error.localizedDescription)")
-        ClientEventLogger.log("workout.session.failed", detail: ["error": ClientEventLogger.describe(error)])
+        ClientEventLogger.log("workout.session.failed", detail: ["error": ClientEventLogger.describe(error)], cause: error)
         let failed = ObjectIdentifier(workoutSession)
         let message = error.localizedDescription
         Task { @MainActor in

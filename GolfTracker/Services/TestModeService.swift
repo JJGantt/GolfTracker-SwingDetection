@@ -116,7 +116,7 @@ final class TestModeService: ObservableObject {
         } catch {
             ClientEventLogger.log("testmode.refresh.failed", detail: [
                 "error": .string(error.localizedDescription)
-            ])
+            ], cause: error)
         }
     }
 
@@ -276,7 +276,7 @@ final class TestModeService: ObservableObject {
                 .execute()
         } catch {
             dprint("🧪 [TestModeService] setEnabled failed: \(error.localizedDescription)")
-            ClientEventLogger.log("testmode.setEnabled.failed", detail: ["error": ClientEventLogger.describe(error)])
+            ClientEventLogger.log("testmode.setEnabled.failed", detail: ["error": ClientEventLogger.describe(error)], cause: error)
         }
     }
 
@@ -308,7 +308,7 @@ final class TestModeService: ObservableObject {
                 .execute()
         } catch {
             dprint("🧪 [TestModeService] setSimulatedCoord failed: \(error.localizedDescription)")
-            ClientEventLogger.log("testmode.setSimulatedCoord.failed", detail: ["error": ClientEventLogger.describe(error)])
+            ClientEventLogger.log("testmode.setSimulatedCoord.failed", detail: ["error": ClientEventLogger.describe(error)], cause: error)
         }
     }
 

@@ -400,7 +400,7 @@ struct ActiveRoundView: View {
                 }
             } catch {
                 dprint("📡 [ActiveRoundView] PlaygroupChannel start check failed: \(error.localizedDescription)")
-                ClientEventLogger.log("playgroup.startCheck.failed", detail: ["error": ClientEventLogger.describe(error)])
+                ClientEventLogger.log("playgroup.startCheck.failed", detail: ["error": ClientEventLogger.describe(error)], cause: error)
             }
         }
     }

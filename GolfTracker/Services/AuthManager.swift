@@ -103,7 +103,7 @@ final class AuthManager: NSObject, ObservableObject, @unchecked Sendable {
                                     displayName: nil
                                 )
                             } catch {
-                                ClientEventLogger.log("auth.profileName.save.failed", detail: ["error": ClientEventLogger.describe(error)])
+                                ClientEventLogger.log("auth.profileName.save.failed", detail: ["error": ClientEventLogger.describe(error)], cause: error)
                             }
                         }
                     } catch {

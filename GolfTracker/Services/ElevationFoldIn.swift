@@ -262,7 +262,7 @@ enum ElevationFoldIn {
             ClientEventLogger.log("elevation.foldin.fetch.failed", detail: [
                 "roundId": .string(roundId.uuidString),
                 "error": .string(String(describing: error).prefix(200).description)
-            ])
+            ], cause: error)
             return  // marker stays; retryPending will re-attempt
         }
 
@@ -331,7 +331,7 @@ enum ElevationFoldIn {
                 "roundId": .string(roundId.uuidString),
                 "sampleCount": .integer(samples.count),
                 "error": .string(String(describing: error).prefix(200).description)
-            ])
+            ], cause: error)
         }
 
         // Re-solve REGARDLESS of whether the fold-in succeeded.
@@ -543,7 +543,7 @@ enum ElevationFoldIn {
             ClientEventLogger.log("elevation.resolve.failed", detail: [
                 "courseId": .string(courseId.uuidString),
                 "error": .string(String(describing: error).prefix(200).description)
-            ])
+            ], cause: error)
         }
     }
 

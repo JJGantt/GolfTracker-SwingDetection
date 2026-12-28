@@ -93,7 +93,7 @@ final class HistoricalFirstStrokeCache: @unchecked Sendable {
             ClientEventLogger.log("autoadvance.history.load.failed", detail: [
                 "courseId": .string(courseId.uuidString),
                 "error": .string(String(describing: error).prefix(200).description)
-            ])
+            ], cause: error)
         }
     }
 

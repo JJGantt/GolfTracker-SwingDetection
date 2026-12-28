@@ -129,7 +129,7 @@ final class WatchConnectivityManager: NSObject, ObservableObject, @unchecked Sen
             }
         } catch {
             dprint("📱 [iPhone] Failed to encode hole detection data: \(error)")
-            ClientEventLogger.log("wc.holeDetection.encode.failed", detail: ["error": ClientEventLogger.describe(error)])
+            ClientEventLogger.log("wc.holeDetection.encode.failed", detail: ["error": ClientEventLogger.describe(error)], cause: error)
         }
     }
 
@@ -155,7 +155,7 @@ final class WatchConnectivityManager: NSObject, ObservableObject, @unchecked Sen
             }
         } catch {
             dprint("⌚ [Watch] Failed to encode hole filter settings: \(error)")
-            ClientEventLogger.log("wc.holeFilterSettings.encode.failed", detail: ["error": ClientEventLogger.describe(error)])
+            ClientEventLogger.log("wc.holeFilterSettings.encode.failed", detail: ["error": ClientEventLogger.describe(error)], cause: error)
         }
     }
 
@@ -181,7 +181,7 @@ final class WatchConnectivityManager: NSObject, ObservableObject, @unchecked Sen
             pendingContextEntries = [:]
         } catch {
             dprint("📱 Failed to update application context: \(error)")
-            ClientEventLogger.log("wc.context.update.failed", detail: ["error": ClientEventLogger.describe(error)])
+            ClientEventLogger.log("wc.context.update.failed", detail: ["error": ClientEventLogger.describe(error)], cause: error)
         }
     }
 
@@ -378,7 +378,7 @@ final class WatchConnectivityManager: NSObject, ObservableObject, @unchecked Sen
         WCSession.default.sendMessage(message, replyHandler: nil) { error in
             ClientEventLogger.log("wc.liveSend.fellBack", detail: [
                 "kind": .string(kind), "error": ClientEventLogger.describe(error)
-            ])
+            ], cause: error)
             fallback?()
         }
     }
@@ -642,7 +642,7 @@ extension WatchConnectivityManager: WCSessionDelegate {
                 detectionData = try JSONDecoder().decode(CourseHoleDetectionData.self, from: Data(contentsOf: file.fileURL))
             } catch {
                 // Nothing resends it: the watch goes without the blobs until the phone sends them again.
-                ClientEventLogger.log("wc.holeDetectionFile.read.failed", detail: ["error": ClientEventLogger.describe(error)])
+                ClientEventLogger.log("wc.holeDetectionFile.read.failed", detail: ["error": ClientEventLogger.describe(error)], cause: error)
                 return
             }
             DispatchQueue.main.async {
@@ -664,7 +664,7 @@ extension WatchConnectivityManager: WCSessionDelegate {
         ClientEventLogger.log("wc.fileTransfer.failed", detail: [
             "type": .string(fileTransfer.file.metadata?["type"] as? String ?? ""),
             "error": ClientEventLogger.describe(error)
-        ])
+        ], cause: error)
     }
 
     func session(_ session: WCSession, didFinish userInfoTransfer: WCSessionUserInfoTransfer, error: Error?) {
@@ -672,7 +672,7 @@ extension WatchConnectivityManager: WCSessionDelegate {
         ClientEventLogger.log("wc.userInfoTransfer.failed", detail: [
             "keys": .string(userInfoTransfer.userInfo.keys.sorted().joined(separator: ",")),
             "error": ClientEventLogger.describe(error)
-        ])
+        ], cause: error)
     }
 
     // MARK: Session Management
@@ -685,7 +685,7 @@ extension WatchConnectivityManager: WCSessionDelegate {
         }
         if let error = error {
             dprint("❌ WCSession activation failed: \(error.localizedDescription)")
-            ClientEventLogger.log("wc.activation.failed", detail: ["error": ClientEventLogger.describe(error)])
+            ClientEventLogger.log("wc.activation.failed", detail: ["error": ClientEventLogger.describe(error)], cause: error)
         } else {
             DispatchQueue.main.async { self.onSessionActivated?() }
             #if os(watchOS)
@@ -730,7 +730,7 @@ private func decoded<T: Decodable>(_ type: T.Type, from data: Data) -> T? {
     do { return try JSONDecoder().decode(type, from: data) } catch {
         ClientEventLogger.log("wc.payload.decode.failed", detail: [
             "type": .string("\(type)"), "error": .string("\(error)")
-        ])
+        ], cause: error)
         return nil
     }
 }

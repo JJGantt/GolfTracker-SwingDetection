@@ -85,7 +85,7 @@ final class DetectorConfig: ObservableObject {
             ClientEventLogger.log("detectorConfig.loadFailed", detail: [
                 "error": .string("\(error)"),
                 "inForce": .string(source)
-            ])
+            ], cause: error)
         }
     }
 

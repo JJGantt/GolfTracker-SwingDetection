@@ -1,88 +1,93 @@
 import Foundation
-#if os(iOS)
-import MetricKit
-#endif
+import Supabase
 
-/// Turns a session that ended in a crash into an `app.crashed` row at the next
-/// launch. An uncaught exception leaves a record behind; a Swift trap or a bad
-/// memory access runs no code of ours, so it is told by the "in front" flag
-/// still being set (nothing cleared it), and on the phone by MetricKit, which
-/// also brings the reason.
+/// How the last run ended, as a `client_events` row at the next launch, with what `CrashReport` knew: the stacks, the
+/// device, and the last things the app did before it.
 ///
-/// No signal handlers: a Swift handler cannot safely allocate, and one that
-/// crashes takes the next launch with it.
+/// - `app.crashed`: a crash. On the phone MetricKit hands it over with every thread, a while after the launch; on the
+///   watch the app writes the stack of the thread that crashed as it goes, read at the next launch.
+/// - `app.endedMidRound`: it ended while recording a round, on screen or not (`RecordingVitals`).
+/// - `app.endedInFront`: it ended on screen and left nothing: the system killed it, or the user closed it from the
+///   switcher. The two look the same from here.
+/// - `app.hung`, `app.overused`: a frozen screen, or too much processor or disk (phone only).
 @MainActor
-final class CrashReporter: NSObject {
+final class CrashReporter {
     static let shared = CrashReporter()
 
-    private static let recordKey = "pendingCrashRecord"
     private static let inFrontKey = "sessionLive"
     private static let sessionKey = "lastSessionId"
     let sessionId = UUID().uuidString
     private(set) var inFront = false
+
+    /// What `CrashReport.start` says before it returns, which on the watch is everything it has to say.
+    private final class AtLaunch: @unchecked Sendable {
+        private let lock = NSLock()
+        private var reports: [CrashReport]? = []
+        func take(_ r: CrashReport) -> Bool { lock.lock(); defer { lock.unlock() }; reports?.append(r); return reports != nil }
+        func close() -> [CrashReport] { lock.lock(); defer { lock.unlock() }; let r = reports ?? []; reports = nil; return r }
+    }
 
     /// Call once, first thing at launch.
     func start() {
         let defaults = UserDefaults.standard
         let previous = defaults.string(forKey: Self.sessionKey)
         let wasInFront = defaults.bool(forKey: Self.inFrontKey)
-        let record = defaults.dictionary(forKey: Self.recordKey)
         let vitals = RecordingVitals.load()
         RecordingVitals.clear()
         defaults.set(sessionId, forKey: Self.sessionKey)
         defaults.set(false, forKey: Self.inFrontKey)
-        defaults.removeObject(forKey: Self.recordKey)
+
+        let atLaunch = AtLaunch()
+        CrashReport.start { r in
+            if atLaunch.take(r) { return }
+            Self.log(r, previous: previous, vitals: r.kind == "ended" ? vitals : nil)
+        }
+        let reports = atLaunch.close()
 
         ClientEventLogger.log("app.didLaunch", detail: [
             "sessionId": .string(sessionId),
             "prevSessionId": previous.map { .string($0) } ?? .null,
-            "prevSessionEndedGracefully": .bool(!wasInFront && record == nil)
+            "prevSessionEndedGracefully": .bool(!wasInFront && reports.isEmpty)
         ])
-        if let record {
-            func text(_ key: String) -> String { record[key] as? String ?? "" }
-            ClientEventLogger.log("app.crashed", detail: [
-                "prevSessionId": previous.map { .string($0) } ?? .null,
-                "kind": .string("exception"),
-                "error": .string("\(text("name")): \(text("reason"))"),
-                "callStack": .string(text("callStack"))
-            ])
-        } else if wasInFront, vitals == nil {
-            // A crash, or the system or the user ended the app while it was on
-            // screen; from here the two look the same.
-            ClientEventLogger.log("app.endedInFront", level: .error, detail: [
-                "prevSessionId": previous.map { .string($0) } ?? .null,
-                "error": .string("the app ended while it was on screen")
-            ])
-        }
+        // The last run's own ending is the newest report; the round's readings go with it.
+        for (i, r) in reports.enumerated() { Self.log(r, previous: previous, vitals: i == reports.count - 1 ? vitals : nil) }
+        // Recording ends with the round, so readings left behind mean the round was still going. Nothing else said so:
+        // it ended off screen, or on the phone, where what ended it is told later.
+        if reports.isEmpty, let vitals { Self.endedMidRound(nil, previous: previous, vitals: vitals) }
+    }
 
-        // Recording ends with the round, so readings left behind mean the round
-        // was still going: the app crashed, or the system killed it (too much
-        // memory or processor), or the user closed it.
-        if let vitals {
-            ClientEventLogger.log("app.endedMidRound", level: .error, detail: [
-                "prevSessionId": previous.map { .string($0) } ?? .null,
-                "error": .string("the app ended in the middle of a round"),
-                "recordedForS": .integer(Int(vitals.at.timeIntervalSince(vitals.startedAt))),
-                "silentForS": .integer(Int(Date().timeIntervalSince(vitals.at))),
-                "memoryMB": .double(vitals.memoryMB),
-                "memoryLeftMB": .double(vitals.memoryLeftMB),
-                "cpuShare": .double(vitals.cpuShare),
-                "inFront": .bool(vitals.inFront),
-                "heat": .integer(vitals.heat)
-            ])
+    nonisolated private static func log(_ r: CrashReport, previous: String?, vitals: RecordingVitals?) {
+        if r.kind == "ended", let vitals { return endedMidRound(r, previous: previous, vitals: vitals) }
+        let event: String, error: String
+        switch r.kind {
+        case "crash": (event, error) = ("app.crashed", r.termination ?? "signal \(r.signal ?? 0), exception \(r.exception_type ?? 0)")
+        case "ended": (event, error) = ("app.endedInFront", "the app ended while it was on screen")
+        case "hang": (event, error) = ("app.hung", "the screen froze")
+        default: (event, error) = ("app.overused", "too much \(r.kind)")
         }
+        ClientEventLogger.log(event, level: .error, detail: [
+            "prevSessionId": previous.map { .string($0) } ?? .null,
+            "error": .string(error),
+            "crashedBuild": r.build.map { .string($0) } ?? .null
+        ].merging(vitals.map(fields) ?? [:]) { a, _ in a }, diagnostic: r)
+    }
 
-        NSSetUncaughtExceptionHandler { exception in
-            UserDefaults.standard.set([
-                "name": exception.name.rawValue,
-                "reason": exception.reason ?? "",
-                "callStack": exception.callStackSymbols.prefix(30).joined(separator: "\n")
-            ], forKey: "pendingCrashRecord")
-            UserDefaults.standard.synchronize()
-        }
-        #if os(iOS)
-        MXMetricManager.shared.add(self)
-        #endif
+    /// The app crashed, or the system killed it (too much memory or processor), or the user closed it.
+    nonisolated private static func endedMidRound(_ r: CrashReport?, previous: String?, vitals: RecordingVitals) {
+        ClientEventLogger.log("app.endedMidRound", level: .error, detail: [
+            "prevSessionId": previous.map { .string($0) } ?? .null,
+            "error": .string("the app ended in the middle of a round")
+        ].merging(fields(vitals)) { a, _ in a }, diagnostic: r)
+    }
+
+    nonisolated private static func fields(_ vitals: RecordingVitals) -> [String: AnyJSON] {
+        ["recordedForS": .integer(Int(vitals.at.timeIntervalSince(vitals.startedAt))),
+         "silentForS": .integer(Int(Date().timeIntervalSince(vitals.at))),
+         "memoryMB": .double(vitals.memoryMB),
+         "memoryLeftMB": .double(vitals.memoryLeftMB),
+         "cpuShare": .double(vitals.cpuShare),
+         "inFront": .bool(vitals.inFront),
+         "heat": .integer(vitals.heat)]
     }
 
     /// From the app's scene phase.
@@ -91,25 +96,3 @@ final class CrashReporter: NSObject {
         UserDefaults.standard.set(inFront, forKey: Self.inFrontKey)
     }
 }
-
-#if os(iOS)
-extension CrashReporter: MXMetricManagerSubscriber {
-    nonisolated func didReceive(_ payloads: [MXDiagnosticPayload]) {
-        for crash in payloads.flatMap({ $0.crashDiagnostics ?? [] }) {
-            ClientEventLogger.log("app.crashed", detail: [
-                "kind": .string("metrickit"),
-                "error": .string(crash.terminationReason ?? "signal \(crash.signal ?? 0), exception \(crash.exceptionType ?? 0)"),
-                "crashedBuild": .string(crash.metaData.applicationBuildVersion),
-                "callStack": .string(String(decoding: crash.callStackTree.jsonRepresentation().prefix(4000), as: UTF8.self))
-            ])
-        }
-        for hang in payloads.flatMap({ $0.hangDiagnostics ?? [] }) {
-            ClientEventLogger.log("app.hung", level: .error, detail: [
-                "error": .string("the screen froze"),
-                "seconds": .double(hang.hangDuration.converted(to: .seconds).value),
-                "callStack": .string(String(decoding: hang.callStackTree.jsonRepresentation().prefix(4000), as: UTF8.self))
-            ])
-        }
-    }
-}
-#endif

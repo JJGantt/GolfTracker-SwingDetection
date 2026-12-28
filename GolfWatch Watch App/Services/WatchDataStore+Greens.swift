@@ -154,7 +154,7 @@ extension WatchDataStore {
             ClientEventLogger.log("canonicalPlacements.fetchError", detail: [
                 "courseId": .string(courseId.uuidString),
                 "error": .string("\(error)")
-            ])
+            ], cause: error)
             return [:]
         }
         let byHole = Dictionary(grouping: picks, by: { $0.hole_number })
@@ -213,7 +213,7 @@ extension WatchDataStore {
             ClientEventLogger.log("blob.serverCache.fetchError", detail: [
                 "courseId": .string(courseId.uuidString),
                 "error": .string("\(error)")
-            ])
+            ], cause: error)
             return nil
         }
     }
@@ -255,7 +255,7 @@ extension WatchDataStore {
                 self?.osmLookedUp.remove(courseId)
                 ClientEventLogger.log("greenHydrate.failed", detail: [
                     "error": .string("\(error)")
-                ])
+                ], cause: error)
             }
         }
     }

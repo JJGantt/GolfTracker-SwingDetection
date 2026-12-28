@@ -138,6 +138,8 @@
 		0D8740953EC14F3F1D50D106 /* RowVersion.swift in Sources */ = {isa = PBXBuildFile; fileRef = 04D2C18FD1192C85C9BC6703 /* RowVersion.swift */; };
 		A1F0C0DE5EED000000000002 /* WriteRetry.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1F0C0DE5EED000000000001 /* WriteRetry.swift */; };
 		A8675742837D895F0706678F /* CrashReporter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 477A1E138C54A404B16F73F7 /* CrashReporter.swift */; };
+		C7A5D0000000000000000012 /* FailureDetail.swift in Sources */ = {isa = PBXBuildFile; fileRef = C7A5D0000000000000000011 /* FailureDetail.swift */; };
+		C7A5D0000000000000000002 /* CrashReport.swift in Sources */ = {isa = PBXBuildFile; fileRef = C7A5D0000000000000000001 /* CrashReport.swift */; };
 		E10CC06F823EA84E3879904E /* LandedWrites.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA95F52D35E9FDC1BB110E66 /* LandedWrites.swift */; };
 		CBFD64EE9FD3864C5A43EB31 /* ModelContext+Save.swift in Sources */ = {isa = PBXBuildFile; fileRef = DF99AC7E7A06363CE59DE9B5 /* ModelContext+Save.swift */; };
 		782F5889B04E3BE7F14723D1 /* RecordingRule.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF8E1699210B59DE29FA833A /* RecordingRule.swift */; };
@@ -149,6 +151,8 @@
 		B8149472A2C3C602E61FB17E /* RowVersion.swift in Sources */ = {isa = PBXBuildFile; fileRef = 04D2C18FD1192C85C9BC6703 /* RowVersion.swift */; };
 		A1F0C0DE5EED000000000003 /* WriteRetry.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1F0C0DE5EED000000000001 /* WriteRetry.swift */; };
 		336C78C6AB6A42CA704C6077 /* CrashReporter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 477A1E138C54A404B16F73F7 /* CrashReporter.swift */; };
+		C7A5D0000000000000000013 /* FailureDetail.swift in Sources */ = {isa = PBXBuildFile; fileRef = C7A5D0000000000000000011 /* FailureDetail.swift */; };
+		C7A5D0000000000000000003 /* CrashReport.swift in Sources */ = {isa = PBXBuildFile; fileRef = C7A5D0000000000000000001 /* CrashReport.swift */; };
 		AF82AA1B73DD443BEC4D3F4A /* LandedWrites.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA95F52D35E9FDC1BB110E66 /* LandedWrites.swift */; };
 		FAB4A81AA05CFBB0DD03A3DF /* ModelContext+Save.swift in Sources */ = {isa = PBXBuildFile; fileRef = DF99AC7E7A06363CE59DE9B5 /* ModelContext+Save.swift */; };
 		6AD5C4CBA1D31FA2EB77B2A9 /* RecordingRule.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF8E1699210B59DE29FA833A /* RecordingRule.swift */; };
@@ -324,6 +328,8 @@
 		727337D435238D8C679AAB8A /* StrokeRules.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StrokeRules.swift; sourceTree = "<group>"; };
 		A1F0C0DE5EED000000000001 /* WriteRetry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WriteRetry.swift; sourceTree = "<group>"; };
 		477A1E138C54A404B16F73F7 /* CrashReporter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrashReporter.swift; sourceTree = "<group>"; };
+		C7A5D0000000000000000011 /* FailureDetail.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FailureDetail.swift; sourceTree = "<group>"; };
+		C7A5D0000000000000000001 /* CrashReport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrashReport.swift; sourceTree = "<group>"; };
 		AA95F52D35E9FDC1BB110E66 /* LandedWrites.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LandedWrites.swift; sourceTree = "<group>"; };
 		DF99AC7E7A06363CE59DE9B5 /* ModelContext+Save.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ModelContext+Save.swift"; sourceTree = "<group>"; };
 		CF8E1699210B59DE29FA833A /* RecordingRule.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecordingRule.swift; sourceTree = "<group>"; };
@@ -570,6 +576,8 @@
 				727337D435238D8C679AAB8A /* StrokeRules.swift */,
 				A1F0C0DE5EED000000000001 /* WriteRetry.swift */,
 				477A1E138C54A404B16F73F7 /* CrashReporter.swift */,
+				C7A5D0000000000000000011 /* FailureDetail.swift */,
+				C7A5D0000000000000000001 /* CrashReport.swift */,
 				AA95F52D35E9FDC1BB110E66 /* LandedWrites.swift */,
 				DF99AC7E7A06363CE59DE9B5 /* ModelContext+Save.swift */,
 				CF8E1699210B59DE29FA833A /* RecordingRule.swift */,
@@ -841,6 +849,8 @@
 				07510C5C7D213B58E44CACA3 /* StrokeRules.swift in Sources */,
 				A1F0C0DE5EED000000000002 /* WriteRetry.swift in Sources */,
 				A8675742837D895F0706678F /* CrashReporter.swift in Sources */,
+				C7A5D0000000000000000012 /* FailureDetail.swift in Sources */,
+				C7A5D0000000000000000002 /* CrashReport.swift in Sources */,
 				E10CC06F823EA84E3879904E /* LandedWrites.swift in Sources */,
 				CBFD64EE9FD3864C5A43EB31 /* ModelContext+Save.swift in Sources */,
 				782F5889B04E3BE7F14723D1 /* RecordingRule.swift in Sources */,
@@ -945,6 +955,8 @@
 				17D0B78580F331F6B80FE755 /* StrokeRules.swift in Sources */,
 				A1F0C0DE5EED000000000003 /* WriteRetry.swift in Sources */,
 				336C78C6AB6A42CA704C6077 /* CrashReporter.swift in Sources */,
+				C7A5D0000000000000000013 /* FailureDetail.swift in Sources */,
+				C7A5D0000000000000000003 /* CrashReport.swift in Sources */,
 				AF82AA1B73DD443BEC4D3F4A /* LandedWrites.swift in Sources */,
 				FAB4A81AA05CFBB0DD03A3DF /* ModelContext+Save.swift in Sources */,
 				6AD5C4CBA1D31FA2EB77B2A9 /* RecordingRule.swift in Sources */,

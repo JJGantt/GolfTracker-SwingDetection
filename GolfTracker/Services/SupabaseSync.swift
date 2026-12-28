@@ -411,7 +411,7 @@ final class SupabaseSync: @unchecked Sendable {
             } catch {
                 ClientEventLogger.log("roundHoles.rewrite.failed", detail: [
                     "roundId": .string(idString), "error": .string("\(error)")
-                ])
+                ], cause: error)
             }
         }
     }
@@ -485,7 +485,7 @@ final class SupabaseSync: @unchecked Sendable {
                 ok = (200..<300).contains((response as? HTTPURLResponse)?.statusCode ?? 0)
                 if !ok { ClientEventLogger.log("deleteMyData.failed", detail: ["status": .integer((response as? HTTPURLResponse)?.statusCode ?? 0)]) }
             } catch {
-                ClientEventLogger.log("deleteMyData.failed", detail: ["error": .string("\(error)")])
+                ClientEventLogger.log("deleteMyData.failed", detail: ["error": .string("\(error)")], cause: error)
             }
             await MainActor.run { completion(ok) }
         }
@@ -742,7 +742,7 @@ final class SupabaseSync: @unchecked Sendable {
         } catch {
             ClientEventLogger.log("supabaseSync.queue.loadFailed", detail: [
                 "bytes": .integer(data.count), "error": ClientEventLogger.describe(error)
-            ])
+            ], cause: error)
             // Set aside, since the next write saves over it.
             try? data.write(to: queueURL.appendingPathExtension("unreadable"))
             return []
@@ -757,7 +757,7 @@ final class SupabaseSync: @unchecked Sendable {
             // Once a launch: every queue change saves again.
             guard !saveFailureLogged else { return }
             saveFailureLogged = true
-            ClientEventLogger.log("supabaseSync.queue.saveFailed", detail: ["error": ClientEventLogger.describe(error)])
+            ClientEventLogger.log("supabaseSync.queue.saveFailed", detail: ["error": ClientEventLogger.describe(error)], cause: error)
         }
     }
 

@@ -163,7 +163,7 @@ final class SupabaseUploader: Sendable {
             outbox.add(UploadItem(action: action, target: table, key: id, name: name, detail: detail),
                        body: try Self.rowEncoder.encode(row))
         } catch {
-            ClientEventLogger.log("\(name).encodeFailed", detail: ["error": .string("\(error)")])
+            ClientEventLogger.log("\(name).encodeFailed", detail: ["error": .string("\(error)")], cause: error)
         }
     }
 

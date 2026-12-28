@@ -107,6 +107,14 @@ jobs:
             DEVELOPMENT_TEAM="$TEAM_ID" \
             archive 2>&1 | tail -40
 
+      # What reads a crash of this build back to its line, kept for good; a build without it is not uploaded.
+      - name: Keep the symbols
+        env:
+          SYMBOLS_TOKEN: ${{ secrets.SYMBOLS_TOKEN }}
+        run: |
+          curl -fsS -H "Authorization: Bearer $SYMBOLS_TOKEN" https://ops-responder.fly.dev/symbols/tool -o /tmp/keep-symbols
+          node /tmp/keep-symbols /tmp/GolfTracker.xcarchive
+
       - name: Export the ipa
         run: |
           cat > /tmp/ExportOptions.plist <<PLIST

@@ -56,7 +56,7 @@ struct ScorecardSheet: View {
             }
         } catch {
             dprint("[ScorecardSheet] tee data load failed: \(error.localizedDescription)")
-            ClientEventLogger.log("scorecard.teeData.load.failed", detail: ["error": ClientEventLogger.describe(error)])
+            ClientEventLogger.log("scorecard.teeData.load.failed", detail: ["error": ClientEventLogger.describe(error)], cause: error)
         }
     }
 

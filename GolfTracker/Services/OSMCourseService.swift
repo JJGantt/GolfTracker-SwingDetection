@@ -198,7 +198,7 @@ final class OSMCourseService: Sendable {
             case .failure(let e):
                 ClientEventLogger.log("osm.fetchCandidates.overpassFailed", detail: [
                     "error": .string("\(e)")
-                ])
+                ], cause: e)
                 completion(.failure(e))
             case .success(let data):
                 do {
@@ -218,7 +218,7 @@ final class OSMCourseService: Sendable {
                 } catch {
                     ClientEventLogger.log("osm.fetchCandidates.parseFailed", detail: [
                         "error": .string("\(error)")
-                    ])
+                    ], cause: error)
                     completion(.failure(error))
                 }
             }
@@ -351,7 +351,7 @@ final class OSMCourseService: Sendable {
                     ClientEventLogger.log("osm.fetchGeometry.parseFailed", detail: [
                         "osmId": .integer(Int(candidate.osmId)),
                         "error": .string("\(error)")
-                    ])
+                    ], cause: error)
                     completion(.failure(error))
                 }
             }

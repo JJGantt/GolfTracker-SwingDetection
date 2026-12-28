@@ -81,7 +81,7 @@ extension DataStore {
             ClientEventLogger.log("blob.serverCache.fetchError", detail: [
                 "courseId": .string(courseId.uuidString),
                 "error": .string("\(error)")
-            ])
+            ], cause: error)
             return nil
         }
     }
@@ -130,7 +130,7 @@ extension DataStore {
                 ClientEventLogger.log("blob.serverCache.uploadError", detail: [
                     "courseId": .string(courseId.uuidString),
                     "error": .string("\(error)")
-                ])
+                ], cause: error)
             }
             // `done` tells the watch to read the server cache, so it goes out
             // only once the write has landed (or failed — the WC data push
@@ -235,7 +235,7 @@ extension DataStore {
             holeDetectionDataByCourse = Dictionary(detections.map { ($0.courseId, $0) }, uniquingKeysWith: { _, last in last })
         } catch {
             dprint("📱 [DataStore] Failed to load hole detection data: \(error.localizedDescription)")
-            ClientEventLogger.log("holeDetection.load.failed", detail: ["error": ClientEventLogger.describe(error)])
+            ClientEventLogger.log("holeDetection.load.failed", detail: ["error": ClientEventLogger.describe(error)], cause: error)
         }
     }
 
@@ -246,7 +246,7 @@ extension DataStore {
             try data.write(to: holeDetectionFileURL)
         } catch {
             dprint("📱 [DataStore] Failed to save hole detection data: \(error.localizedDescription)")
-            ClientEventLogger.log("holeDetection.save.failed", detail: ["error": ClientEventLogger.describe(error)])
+            ClientEventLogger.log("holeDetection.save.failed", detail: ["error": ClientEventLogger.describe(error)], cause: error)
         }
     }
 
@@ -473,7 +473,7 @@ extension DataStore {
                             "courseId": .string(detectedCourseId.uuidString),
                             "tileErrorCount": .integer(tileErrors.count),
                             "errors": .string(Set(tileErrors.map(Self.describe)).sorted().joined(separator: " | "))
-                        ])
+                        ], cause: tileErrors.first)
                         self.finishHoleDetection(courseId: detectedCourseId, state: .failed)
                     }
                 }

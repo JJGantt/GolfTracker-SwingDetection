@@ -109,7 +109,7 @@ final class RoundPathCache: ObservableObject {
                 "roundId": .string(key.roundId.uuidString),
                 "holeNumber": .integer(key.holeNumber),
                 "error": .string(String(describing: error).prefix(200).description)
-            ])
+            ], cause: error)
         }
     }
 }
@@ -242,7 +242,7 @@ final class GhostRoundStore: ObservableObject {
         } catch {
             ClientEventLogger.log("ghostround.resolve.failed", detail: [
                 "error": .string(String(describing: error).prefix(200).description)
-            ])
+            ], cause: error)
         }
     }
 
@@ -296,7 +296,7 @@ final class GhostRoundStore: ObservableObject {
             ClientEventLogger.log("ghostround.hole.failed", detail: [
                 "holeNumber": .integer(holeNumber),
                 "error": .string(String(describing: error).prefix(200).description)
-            ])
+            ], cause: error)
         }
     }
 

@@ -56,6 +56,23 @@ check "a burst of one failure is sent once" "$(forwards "$A_ID" | jq '[.[] | sel
 check "its repeats are held" \
     "$(sql "select held from ops.recent where body->'context'->>'user_id' = '$A_ID' and body->>'message' like '%burst%'" | jq '.[0].held')" "2"
 
+# What the app knew goes whole beside the context, and is not in the clipped detail.
+sent_body() { sql "select body from ops.forwards where body->'context'->>'user_id' = '$A_ID' and body->'context'->>'event' = '$1' order by id" | jq -c '.[].body'; }
+KNOWN='"detail":{"ops_dry":true,"error":"lost","diagnostic":{"kind":"error","at":"'$(printf 'x%.0s' $(seq 5000))'"}}'
+upsert "[$(row "opstest.known.failed" "$KNOWN")]" >/dev/null
+check "a failure's diagnostic is not cut" "$(sent_body opstest.known.failed | jq '.diagnostic.at | length')" "5000"
+check "the detail beside it is the rest" "$(sent_body opstest.known.failed | jq -r '.context.detail | fromjson | keys | join(",")')" "error,ops_dry"
+check "it is not called trusted" "$(sent_body opstest.known.failed | jq 'has("trusted")')" "false"
+CRASH='"detail":{"ops_dry":true,"error":"signal 5","diagnostic":{"kind":"crash","signal":5}}'
+upsert "[$(row "opstest.crashed" "$CRASH"),$(row "opstest.crashed" "$CRASH")]" >/dev/null
+check "two crashes with one message are two reports" "$(sent_body opstest.crashed | jq -s length)" "2"
+upsert "[$(for _ in 1 2 3 4 5 6; do row "opstest.crashed" "$CRASH"; echo ,; done | sed '$d')]" >/dev/null
+check "a flood of them is held after 5" "$(sent_body opstest.crashed | jq -s length)" "6"
+# Asked of the function alone: a row with no object in `detail` cannot say `ops_dry`, so writing one would be a real report.
+check "a detail that is not an object still makes a report" \
+    "$(sql "select ops.client_event_report(jsonb_populate_record(null::client_events, '{\"device\":\"watch\",\"event\":\"odd.failed\",\"detail\":\"words\"}')) as r" | jq -r '.[0].r.message')" \
+    "strokesaver watch odd.failed"
+
 r=$(upsert "[$(row "opstest.bad" '"level":"bogus"')]")
 check "an unknown level is refused" "$(status "$r")" "400"
 
@@ -70,7 +87,7 @@ sleep 35; sql "select ops.settle()" >/dev/null
 sleep 25; sql "select ops.settle()" >/dev/null
 f=$(forwards "$A_ID")
 check "every report reached the responder" "$(echo "$f" | jq '[.[] | select(.message != "opstest lost") | select(.status == null and .attempts == 1)] | length')" "0"
-check "held repeats went out as one count" "$(echo "$f" | jq -c '[.[] | select(.count != null) | .count]')" "[2]"
+check "held repeats went out as one count" "$(echo "$f" | jq -c '[.[] | select(.count != null) | .count]')" "[2,2]"
 check "the lost report was sent again" \
     "$(sql "select attempts, last_error from ops.forwards where id = $LOST" | jq -c '.[0]')" '{"attempts":2,"last_error":"no answer recorded"}'
 check "the resend was reported" \

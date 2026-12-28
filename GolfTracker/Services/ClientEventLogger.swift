@@ -112,17 +112,36 @@ enum ClientEventLogger {
     /// periodic timer; those stay behind the toggle. Pass `level: .error` for
     /// a failure. `force` is retained for callers that must record regardless
     /// of any future gating decision (battery burn rate).
+    /// A failure row also carries what the app knew (`CrashReport`: the errors
+    /// under `cause`, this file and line, the last steps, the device), so pass
+    /// the caught error as `cause`. Every row that is not `.diagnostic` is
+    /// itself one of those steps.
     /// `level` precedes `detail` so a call site can name either, both, or
     /// neither — Swift only requires declaration order be preserved, and every
     /// existing `log("x", detail: …)` call stays valid untouched.
     static func log(_ event: String,
                     level: Level = .lifecycle,
                     detail: [String: AnyJSON]? = nil,
-                    force: Bool = false) {
+                    cause: Error? = nil,
+                    diagnostic: CrashReport? = nil,
+                    force: Bool = false,
+                    file: String = #fileID,
+                    line: Int = #line) {
         guard level != .diagnostic || enabled || force else { return }
+        var detail = detail
+        let ended = diagnostic != nil || event.hasPrefix("app.ended")
+        if let account = diagnostic ?? (!ended && FailureDetail.isFailure(event, marked: level == .error) && FailureDetail.isFirst(event)
+            ? .failure(cause, file: file, line: line) : nil), let json = json(account) {
+            detail = (detail ?? [:]).merging(["diagnostic": json]) { a, _ in a }
+        }
+        if level != .diagnostic, let step = FailureDetail.step(event) { Trail.shared.add(step, nil) }
         let row = ClientEventOutbox.row(event, detail: detail.map { AnyJSON.object($0) },
                                         level: level == .error ? "error" : nil)
         Task.detached(priority: .background) { await ClientEventOutbox.shared.add(row) }
+    }
+
+    private static func json(_ r: CrashReport) -> AnyJSON? {
+        (try? JSONEncoder().encode(r)).flatMap { try? JSONDecoder().decode(AnyJSON.self, from: $0) }
     }
 
     /// `error` as a short string for a row's detail.

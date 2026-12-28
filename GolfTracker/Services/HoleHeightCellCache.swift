@@ -82,7 +82,7 @@ final class HoleHeightCellCache {
                 "usingCached": .bool(cells != nil),
                 "cellCount": .integer(cells?.count ?? 0),
                 "error": .string(String(describing: error).prefix(200).description)
-            ])
+            ], cause: error)
         }
     }
 

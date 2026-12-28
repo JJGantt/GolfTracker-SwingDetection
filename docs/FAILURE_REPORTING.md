@@ -67,11 +67,33 @@ open), `rawAccel.stream.restart.failed` (the stream is still silent at its fourt
 entry from the other device this build cannot read) and `elevation.resolve.failed` (the course re-solve
 answered anything but success or 422, which means too little data to solve yet).
 
-Crashes are `app.crashed` at the next launch (an uncaught exception, or on the phone MetricKit's
-report), `app.endedMidRound` when it ended while recording a round (with its last
-memory, processor share, heat and whether it was on screen: `RecordingVitals`, saved every 30 s),
-`app.endedInFront` when it ended on screen outside a round and left no record, and `app.hung`
-(phone only) for a frozen screen (`CrashReporter`).
+### What a failure row carries
+
+`detail.diagnostic` is what the app knew (`CrashReport.swift`, a copy of the one in `JJGantt/health`
+`responder/report/ios`, edited there and copied out by its `bin/sync-reporters.sh`): the chain of errors
+under the one passed as `cause`, the file and line that reported it, the build, system, device model,
+memory left, whether the app was on screen, and the last 60 steps. Every row that is not `.diagnostic` is
+a step, by its event name (`FailureDetail.step`), so a step is always a name from the code. Pass the caught
+error as `cause:`. The account goes with the first of a run of the same failure in 30 seconds
+(`FailureDetail.isFirst`), as only that one is reported.
+
+### Crashes
+
+At the next launch (`CrashReporter`), each with its stack, device and the steps before it:
+
+- `app.crashed`. On the phone MetricKit hands it over with every thread, up to a day later. The watch has no
+  MetricKit: a signal handler writes the stack of the thread that crashed. A stack overflow leaves none.
+- `app.endedMidRound` when it ended while recording a round (with its last memory, processor share, heat and
+  whether it was on screen: `RecordingVitals`, saved every 30 s). On the phone, one that ended on screen is
+  written twice: at the launch, and again with its steps once MetricKit has had 30 s to say it was a crash.
+- `app.endedInFront` when it ended on screen outside a round and left no record: killed for memory or by the
+  watchdog, or closed from the switcher.
+- `app.hung` and `app.overused` (phone only): a frozen screen; too much processor or disk.
+
+The stacks are addresses. Every release keeps its symbols at the responder before it is uploaded
+(`.github/workflows/testflight.yml`), which turns them into file and line in the incident; by hand it is
+`ops crash` (`JJGantt/health`, `responder/README.md` § Crash reports). A build made any other way must run
+`health/responder/bin/keep-symbols <App.xcarchive>` before it goes to anyone.
 
 ## The outbox: nothing lost to a dead network
 
@@ -100,11 +122,13 @@ be saved logs `clientEvents.outbox.saveFailed`.
 - **The trigger.** `client_events_report`, AFTER INSERT, fires only for failure rows (the rule above,
   written inline in its `WHEN`) and runs `ops.client_event_trigger` (security definer). The report is
   `{machine: 'client', service: 'strokesaver:<device>', message, at: occurred_at, context}`, the context
-  carrying the event, build, detail (clipped), user id and row id.
+  carrying the event, build, detail (clipped), user id and row id. `detail.diagnostic` goes beside the context, whole
+  (up to 500 KB; migration 00063), and untrusted: any user can write a row, so the responder rebuilds it by shape.
 - **Coalescing** (`ops.recent`). The same report (by fingerprint: kind, service, message with digits
   removed) within 30 s is held and counted; the run goes out as one report with `count` and
   `(xN more in Ms)` when it next comes round or from `ops.settle`. A round with no signal drains
-  thousands of identical network errors at once.
+  thousands of identical network errors at once. A crash or a kill is not coalesced, since two with one message can be
+  two bugs told apart only by their stacks: up to 5 a minute from one user each go out alone.
 - **Delivery is checked** (`ops.forwards`, `ops.settle`). Every request is kept with its pg_net id.
   `ops.settle` (after every failure row, and every 5 minutes from the heartbeat below) reads the answer
   from `net._http_response`: 2xx marks it delivered; a failure, or no answer within an hour, sends it

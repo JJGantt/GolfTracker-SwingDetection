@@ -183,7 +183,7 @@ final class RealtimeSync {
         } catch {
             ClientEventLogger.log("realtime.reconcile.failed", detail: [
                 "error": .string("\(error)")
-            ])
+            ], cause: error)
         }
     }
 
@@ -255,7 +255,7 @@ final class RealtimeSync {
         } catch {
             ClientEventLogger.log("realtime.history.failed", detail: [
                 "error": .string("\(error)")
-            ])
+            ], cause: error)
         }
     }
 
@@ -522,7 +522,7 @@ final class RealtimeSync {
         } catch {
             ClientEventLogger.log("realtime.relayed.decode.failed", detail: [
                 "table": .string(table), "error": ClientEventLogger.describe(error)
-            ])
+            ], cause: error)
             return
         }
         let change: ChangeKind = kind == "insert" ? .insert : kind == "delete" ? .delete : .update
@@ -791,7 +791,7 @@ final class RealtimeSync {
             do {
                 rows = try await pagedSelect("holes") { $0.in("course_id", values: batch) }
             } catch {
-                ClientEventLogger.log("courseHoles.reconcile.failed", detail: ["error": ClientEventLogger.describe(error)])
+                ClientEventLogger.log("courseHoles.reconcile.failed", detail: ["error": ClientEventLogger.describe(error)], cause: error)
                 continue
             }
             for row in rows {

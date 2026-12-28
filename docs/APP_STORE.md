@@ -120,9 +120,12 @@ Copy, keywords and promotional text: [LISTING.md](./LISTING.md).
 
 ### In place
 
+- **Crash reporting** — `docs/FAILURE_REPORTING.md` § Crashes. The App Privacy answers must list Crash Data and Other
+  Diagnostic Data (linked to the user, app functionality), and the privacy policy must say the app sends crash and
+  error reports: it does not yet (Outstanding).
 - **Privacy manifests** — `PrivacyInfo.xcprivacy` in both targets, registered in the
   pbxproj and verified inside both `.app` bundles. Declares precise and coarse location,
-  round content, device id (iOS), plus HealthKit workouts and motion diagnostics (watch),
+  round content, crash and other diagnostic data, device id (iOS), plus HealthKit workouts and motion diagnostics (watch),
   none used for tracking; `UserDefaults` declared with reason `CA92.1`.
 - **Export compliance** — `ITSAppUsesNonExemptEncryption = false` in both plists.
 - **Privacy policy** — https://jjgantt.github.io/golftracker-site/privacy.html
@@ -144,6 +147,8 @@ Copy, keywords and promotional text: [LISTING.md](./LISTING.md).
 ### Outstanding
 
 - [ ] **Screenshots** uploaded (see above).
+- [ ] **Privacy policy** (`JJGantt/golftracker-site` `privacy.html`) says the app sends crash and error reports, in
+      Jared's words: what the app was doing, the device model and system version, tied to the account.
 - [~] **Listing copy** read through before pasting into App Store Connect.
 - [ ] **Category** and **review notes** set in App Store Connect.
 - [~] **Release-configuration smoke test** — both targets build clean in Release; still
@@ -154,7 +159,6 @@ Copy, keywords and promotional text: [LISTING.md](./LISTING.md).
 
 - **Accessibility pass** — VoiceOver labels on icon-only buttons, Dynamic Type at the
   largest sizes, a check for hardcoded light/dark colours. Not a review blocker.
-- **Crash reporting** — Xcode Organizer covers it for now.
 - **TestFlight external beta**, complications, widgets, Siri shortcuts, richer haptics.
 
 ---

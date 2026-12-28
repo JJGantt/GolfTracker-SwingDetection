@@ -9,7 +9,7 @@ extension ModelContext {
         do { try save() } catch {
             ClientEventLogger.log("store.save.failed", detail: [
                 "from": .string(function), "error": ClientEventLogger.describe(error)
-            ])
+            ], cause: error)
         }
     }
 }

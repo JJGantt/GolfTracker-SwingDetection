@@ -285,7 +285,7 @@ final class RoundResolver {
         do {
             return try await fetchSharedCoursesNear(coordinate)
         } catch {
-            ClientEventLogger.log("resolver.sharedQuery.failed", detail: ["error": ClientEventLogger.describe(error)])
+            ClientEventLogger.log("resolver.sharedQuery.failed", detail: ["error": ClientEventLogger.describe(error)], cause: error)
             return []
         }
     }
@@ -525,7 +525,7 @@ final class RoundResolver {
             } catch {
                 ClientEventLogger.log("resolver.userNamedCourseInsertFailed", detail: [
                     "error": .string("\(error)")
-                ])
+                ], cause: error)
             }
         }
     }
@@ -555,7 +555,7 @@ final class RoundResolver {
                     return rows.first?.osm_polygons
                 } catch {
                     dprint("[RoundResolver] re-fetch shared course failed: \(error)")
-                    ClientEventLogger.log("resolver.sharedCourse.refetch.failed", detail: ["error": ClientEventLogger.describe(error)])
+                    ClientEventLogger.log("resolver.sharedCourse.refetch.failed", detail: ["error": ClientEventLogger.describe(error)], cause: error)
                     return nil
                 }
             }()
@@ -569,7 +569,7 @@ final class RoundResolver {
                                 courseId: courseId, osm: OSMElementRef(id: osmId),
                                 externalCourseId: String(scorecard.id))
                         } catch {
-                            ClientEventLogger.log("resolver.scorecard.attach.failed", detail: ["error": ClientEventLogger.describe(error)])
+                            ClientEventLogger.log("resolver.scorecard.attach.failed", detail: ["error": ClientEventLogger.describe(error)], cause: error)
                         }
                     }
                 }
@@ -628,7 +628,7 @@ final class RoundResolver {
                     ClientEventLogger.log("resolver.sharedCourseRegisterFailed", detail: [
                         "osmId": .integer(Int(osmCandidate.osmId)),
                         "error": .string("\(error)")
-                    ])
+                    ], cause: error)
                     self.resolveUnregisteredOSM(osmCandidate: osmCandidate, name: userPickedName,
                                                 scorecard: scorecard, progress: progress, completion: completion)
                 }
@@ -650,7 +650,7 @@ final class RoundResolver {
             do {
                 osmData = try await self.osm.fetchCourseGeometry(for: osmCandidate).get()
             } catch {
-                ClientEventLogger.log("resolver.osmGeometry.failed", detail: ["error": ClientEventLogger.describe(error)])
+                ClientEventLogger.log("resolver.osmGeometry.failed", detail: ["error": ClientEventLogger.describe(error)], cause: error)
                 osmData = nil
             }
             let resolution = Resolution(
@@ -744,7 +744,7 @@ final class RoundResolver {
                         return
                     }
                 } catch {
-                    ClientEventLogger.log("resolver.scorecard.cachedTees.failed", detail: ["error": ClientEventLogger.describe(error)])
+                    ClientEventLogger.log("resolver.scorecard.cachedTees.failed", detail: ["error": ClientEventLogger.describe(error)], cause: error)
                 }
                 // Cache miss — fall through to fresh search + picker.
                 self.runScorecardSearchWithPicker(courseName: courseName, coordinate: coordinate, courseId: courseId, completion: completion)
@@ -841,7 +841,7 @@ final class RoundResolver {
             guard share >= Self.scorecardConsensusAgreement else { return nil }
             return Int(modalId)
         } catch {
-            ClientEventLogger.log("resolver.scorecard.consensus.failed", detail: ["error": ClientEventLogger.describe(error)])
+            ClientEventLogger.log("resolver.scorecard.consensus.failed", detail: ["error": ClientEventLogger.describe(error)], cause: error)
             return nil
         }
     }
@@ -851,7 +851,7 @@ final class RoundResolver {
             let cached = try await GolfCourseAPIService.shared.cachedTees(forExternalCourseId: externalId)
             return makeStubCourse(externalId: externalId, name: name, coord: coord, cachedTees: cached)
         } catch {
-            ClientEventLogger.log("resolver.scorecard.cachedTees.failed", detail: ["error": ClientEventLogger.describe(error)])
+            ClientEventLogger.log("resolver.scorecard.cachedTees.failed", detail: ["error": ClientEventLogger.describe(error)], cause: error)
             return nil
         }
     }
@@ -880,7 +880,7 @@ final class RoundResolver {
                 "externalCourseId": .integer(externalCourseId)
             ])
         } catch {
-            ClientEventLogger.log("resolver.scorecard.pick.failed", detail: ["error": ClientEventLogger.describe(error)])
+            ClientEventLogger.log("resolver.scorecard.pick.failed", detail: ["error": ClientEventLogger.describe(error)], cause: error)
         }
     }
 
@@ -902,7 +902,7 @@ final class RoundResolver {
             return distinctUsers >= Self.scorecardSkipVoteThreshold
         } catch {
             // On error, don't gate — let the search proceed.
-            ClientEventLogger.log("resolver.scorecard.skipVotes.failed", detail: ["error": ClientEventLogger.describe(error)])
+            ClientEventLogger.log("resolver.scorecard.skipVotes.failed", detail: ["error": ClientEventLogger.describe(error)], cause: error)
             return false
         }
     }
@@ -923,7 +923,7 @@ final class RoundResolver {
                 "courseId": .string(courseId.uuidString)
             ])
         } catch {
-            ClientEventLogger.log("resolver.scorecard.skip.failed", detail: ["error": ClientEventLogger.describe(error)])
+            ClientEventLogger.log("resolver.scorecard.skip.failed", detail: ["error": ClientEventLogger.describe(error)], cause: error)
         }
     }
 
@@ -1102,7 +1102,7 @@ final class RoundResolver {
             completion(ranked)
         } catch {
             dprint("[RoundResolver] GolfCourseAPI search failed: \(error)")
-            ClientEventLogger.log("gcapi.search.failed", detail: ["error": ClientEventLogger.describe(error)])
+            ClientEventLogger.log("gcapi.search.failed", detail: ["error": ClientEventLogger.describe(error)], cause: error)
             completion([])
         }
     }
