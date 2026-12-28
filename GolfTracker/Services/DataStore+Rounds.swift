@@ -37,7 +37,6 @@ extension DataStore {
         SupabaseSync.shared.upsertRound(round)
         SupabaseSync.shared.upsertRoundHoles(round)
 
-        let roundId = round.id
         RoundRecording.shared.start(roundId: roundId, courseId: course.id) { [weak self] in
             self?.rounds.first { $0.id == roundId && $0.endedAt == nil }?.currentHoleNumber
         }

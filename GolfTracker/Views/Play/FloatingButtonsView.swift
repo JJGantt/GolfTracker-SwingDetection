@@ -21,10 +21,6 @@ struct FloatingButtonsView: View {
     let aimArrowRotation: Double
     let isPlacingTarget: Bool
 
-    // Walkie-talkie state — sourced from singletons because the PTT button
-    // sits in the left button stack here. Self-hides when not in a
-    // playgroup so the stack doesn't grow during solo rounds.
-    @ObservedObject private var playgroup = PlaygroupChannel.shared
     @ObservedObject private var ghost = GhostRoundStore.shared
 
     // Actions

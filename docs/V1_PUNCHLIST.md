@@ -1010,12 +1010,17 @@ backswing and downswing paired); earlier misses still need the full-round motion
 
 The 2026-12-16 round (build 80, 4 h 16 min) had **13 relaunches** of the watch app, 13 to 35 minutes
 apart. The 2026-10-25 round (4 h, a build from before the November changes) had none; 2026-09-25 had 2 and
-2026-09-07 had 1. Nothing reported it: the app only noticed an ending while on screen.
+2026-09-07 had 1. Each relaunch was logged (`app.didLaunch`) but nothing raised it as a failure.
 
 - Every detection in the round logged the workout session as running and the 800 Hz stream as up, so
   the app was not merely suspended.
 - The first kill came within two minutes of six detections in 15 seconds, each slicing and uploading motion.
-- No crash row and no crash log on the phone. The system's limits on processor time and memory both end an
+- Not an uncaught exception, as far as the app can tell: build 80 already recorded those
+  (`app.crashed`, three rows between May and September) and wrote none for any of the 13. App Store Connect
+  holds no crash submissions either, and there is no crash log on the phone. What is left is a Swift
+  runtime trap, which neither the old recorder nor the new one can write down, or the system killing the app.
+  `app.didLaunch` said `prevSessionEndedGracefully: true` for all 13, which only means the app was off screen.
+- The system's limits on processor time and memory both end an
   app this way. Which one is not known.
 - **Not another app taking the workout session.** Heart-rate readings, about every 5 s while a workout
   runs, continue to within seconds of 12 of the 13 relaunches and resume at once: the workout was still

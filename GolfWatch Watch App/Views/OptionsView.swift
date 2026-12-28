@@ -117,12 +117,6 @@ struct OptionsView: View {
                     .buttonStyle(PlainButtonStyle())
                     .disabled(store.currentHole == nil)
                     .opacity(store.currentHole == nil ? 0.5 : 1.0)
-
-                    // Push-to-talk (walkie-talkie) — press-and-hold to record,
-                    // release to send. Visible whether or not in a playgroup;
-                    // disabled when no playgroup is active so the row layout
-                    // stays stable instead of jumping around. Sheet stays open
-                    // during the press so the user can release in-place.
                 }
                 .padding(.horizontal, 8)
 

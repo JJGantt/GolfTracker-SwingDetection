@@ -4,14 +4,14 @@ import XCTest
 /// A round the system killed can be told from one that ended, and says what the
 /// app weighed.
 final class RecordingVitalsTests: XCTestCase {
-    private let name = "RecordingVitalsTests"
+    private let suite = "RecordingVitalsTests"
     private var defaults: UserDefaults!
 
     override func setUp() {
-        defaults = UserDefaults(suiteName: name)
-        defaults.removePersistentDomain(forName: name)
+        defaults = UserDefaults(suiteName: suite)
+        defaults.removePersistentDomain(forName: suite)
     }
-    override func tearDown() { defaults.removePersistentDomain(forName: name) }
+    override func tearDown() { defaults.removePersistentDomain(forName: suite) }
 
     func testAReadingSurvivesTheAppAndCarriesRealNumbers() throws {
         let start = Date(timeIntervalSince1970: 1_000)

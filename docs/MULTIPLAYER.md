@@ -1,11 +1,10 @@
 # Multiplayer Rounds + Scorecard + Tee Data — Design Spec
 
-**Status:** Implemented (2026-04-28). All seven steps shipped: GolfCourseAPI integration → solo scorecard → playgroups schema/service → MultiplayerView → live dots + other-player strokes → walkie-talkie → multi-player scorecard → 6h auto-close. **Deviations from spec:**
-- Walkie-talkie audio sends via Realtime **binary broadcast** (no persistence) instead of the originally-considered Storage+DB-row path. Migrations `00016` created the table+bucket, `00017` dropped them. Empty bucket left in place since SQL can't delete buckets.
+**Status:** Implemented. GolfCourseAPI integration, solo scorecard, playgroups schema and service, MultiplayerView, live dots and other-player strokes, multi-player scorecard, 6 h auto-close. There is no walkie-talkie: the empty Storage bucket migration `00016` created is left over from one and nothing uses it.
 
-**Post-implementation polish (same day):** SIWA→profiles upsert wired, Settings name editor added, `PlaygroupChannel.members` now subscribed to live postgres-changes (mid-round joins/leaves work), scorecard auto-refreshes via `.onChange(playgroup.otherStrokes)`, audio session deactivates after PTT.
+**Post-implementation polish (same day):** SIWA→profiles upsert wired, Settings name editor added, `PlaygroupChannel.members` now subscribed to live postgres-changes (mid-round joins/leaves work), scorecard auto-refreshes via `.onChange(playgroup.otherStrokes)`.
 
-**Outstanding non-design items:** on-device verification with two physical devices in a real playgroup; iOS background-receive for walkie-talkie (currently foreground-only on phone, watch is always-on via workout session).
+**Outstanding non-design items:** on-device verification with two physical devices in a real playgroup.
 
 ## Overview
 
@@ -335,9 +334,7 @@ The original implementation subscribed to Supabase Realtime over a WebSocket on 
 
 **What we lose under polling-only:**
 
-- Sub-second push features. Specifically: walkie-talkie pre-alert ("X is talking…"), walkie-talkie audio streaming. These need true push; polling can't deliver them.
-
-**Decision: walkie-talkie is gated to LTE watches.** Keep the existing `WalkieTalkie` + `PlaygroupChannel` broadcast wiring, but only activate it when the watch has independent connectivity. For the common case (non-LTE watch on the course), no walkie-talkie. The feature was always "nice to have," and the alternative — forcing every user onto an LTE-watch-only sync architecture — isn't worth it.
+- Sub-second push features. These need true push; polling can't deliver them.
 
 ## Open / TODO before implementation
 
