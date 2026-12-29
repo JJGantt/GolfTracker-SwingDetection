@@ -190,7 +190,7 @@ public struct CrashReport: Codable, Equatable, Sendable {
 final class Trail: @unchecked Sendable {
     static let shared = Trail()
     static let keep = 60
-    static let started = "started"
+    static let launch = "launch", started = "started", places = ["front", "back"]
     #if DEBUG
     static let debug = true
     #else
@@ -235,7 +235,7 @@ final class Trail: @unchecked Sendable {
         _ = try? file?.seekToEnd()
         for (d, n, x) in recent { file?.write(Self.line(d, n, x)) }
         lock.unlock()
-        add("launch", nil)
+        add(Self.launch, nil)
         #if os(watchOS)
         let names = ("WKApplicationDidBecomeActiveNotification", "WKApplicationWillResignActiveNotification")
         #else
@@ -263,7 +263,10 @@ final class Trail: @unchecked Sendable {
         let now = Date()
         recent.append((now, name, number))
         if recent.count > Self.keep * 4 {   // the file grows with the run; it is started again from the last ones
-            recent.removeFirst(recent.count - Self.keep)
+            // The marks that say how the run stood stay, however old: without them a long run reads as one that never started.
+            let cut = recent.dropLast(Self.keep), last = recent.suffix(Self.keep)
+            let place = last.contains { Self.places.contains($0.1) } ? nil : cut.lastIndex { Self.places.contains($0.1) }
+            recent = cut.indices.filter { cut[$0].1 == Self.launch || cut[$0].1 == Self.started || $0 == place }.map { cut[$0] } + last
             if let file, let head = try? Data(contentsOf: dir.appendingPathComponent("\(stem).steps")).split(separator: 10, maxSplits: 1).first {
                 try? file.truncate(atOffset: 0)
                 file.write(head + Data([10]))
@@ -333,8 +336,11 @@ final class Trail: @unchecked Sendable {
     }
 
     /// Gone before the first turn of its main loop: whatever ended it, the app does not open. The build may have
-    /// changed since, which is what a fix does.
-    static func diedStarting(_ run: Run) -> Bool { run.marksStart && !run.steps.contains { $0.1 == started } }
+    /// changed since, which is what a fix does. A trail with steps and no `launch` was cut by a build that did not keep
+    /// its marks: a long run, not one that died starting.
+    static func diedStarting(_ run: Run) -> Bool {
+        run.marksStart && !run.steps.contains { $0.1 == started } && (run.steps.isEmpty || run.steps.contains { $0.1 == launch })
+    }
 
     func url(_ stem: String, _ ext: String) -> URL { dir.appendingPathComponent("\(stem).\(ext)") }
     func exists(_ stem: String, _ ext: String) -> Bool { FileManager.default.fileExists(atPath: url(stem, ext).path) }
