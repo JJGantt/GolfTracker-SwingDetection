@@ -558,7 +558,7 @@ GolfTracker/                              # iOS app target
 │   ├── PathUploadQueue.swift             # Path samples on disk until Supabase has them (shared)
 │   ├── LandedWrites.swift                # Rows confirmed while a catch-up was downloading (shared)
 │   ├── ModelContext+Save.swift           # saveOrReport (shared)
-│   ├── CrashReport.swift                 # What the app knew: stacks, errors, device, steps (a copy; edit it in JJGantt/health)
+│   ├── CrashReport.swift                 # What the app knew: stacks, every error under a failure (one an enum case holds too), device, time since launch, steps (a copy; edit it in JJGantt/health)
 │   ├── CrashReporter.swift               # Crash and hang reports at the next launch (shared)
 │   ├── FailureDetail.swift               # Which events are failures, and their step names (shared)
 │   ├── RecordingVitals.swift             # What the app weighed during a round, for a round the system killed (shared)

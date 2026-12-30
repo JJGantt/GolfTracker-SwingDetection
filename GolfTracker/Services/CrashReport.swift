@@ -74,12 +74,15 @@ public struct CrashReport: Codable, Equatable, Sendable {
     }
 
     static func chain(_ error: Error) -> [Cause] {
-        var out: [Cause] = [], next: [NSError] = [error as NSError]
+        var out: [Cause] = [], next: [Error] = [error]
         while !next.isEmpty, out.count < 10 {
-            let e = next.removeFirst()
+            let error = next.removeFirst(), e = error as NSError
             out.append(Cause(domain: e.domain, code: e.code))
             // The errors a URLError came from, and the stream's own code under it, which tells a refused connection from a reset one.
-            next += e.underlyingErrors.map { $0 as NSError }
+            next += e.underlyingErrors
+            // An error an enum case holds (StoreKitError.systemError), which Swift does not list as an underlying one.
+            let held = Mirror(reflecting: error)
+            if held.displayStyle == .enum { next += held.children.compactMap { $0.value as? Error } }
             if let stream = e.userInfo["_kCFStreamErrorCodeKey"] as? Int, let d = e.userInfo["_kCFStreamErrorDomainKey"] as? Int {
                 out.append(Cause(domain: "CFStream.\(d)", code: stream))
             }
@@ -122,6 +125,7 @@ public struct CrashReport: Codable, Equatable, Sendable {
 
     /// `start` for an app that sends what it was told only after this returns. It calls `ready()` once it has.
     public static func startOnly(ownerOnly: Bool = false, _ send: @escaping @Sendable (CrashReport) -> Void) {
+        _ = launched   // a static is set when first read, and up_s counts from here
         Trail.shared.begin()
         #if os(iOS) && canImport(MetricKit)
         if !isExtension {
