@@ -15,7 +15,7 @@
 // read at the next start. THE WATCH ALLOWS NEITHER: watchOS ends an app the moment it asks to handle a fatal signal
 // (the simulator does not), so only an exception leaves its stack there. A process that ended in front with nothing
 // said, for any reason, is reported as `ended`, with its steps; so is one that died before it had finished starting
-// (`front` false), and that report is given time to leave before the launch that sends it goes on.
+// (`front` false), and in an app that report is given time to leave before the launch that sends it goes on.
 import Foundation
 import os
 #if os(iOS) && canImport(MetricKit)
@@ -46,7 +46,8 @@ public struct CrashReport: Codable, Equatable, Sendable {
     public var app = Bundle.main.bundleIdentifier, version: String?, build: String?, os: String?, device: String?
     public var signal: Int?, exception_type: Int?, exception_code: Int?, termination: String?, vm_region: String?, exception: Exception?
     public var hang_ms: Double?, cpu_s: Double?, sampled_s: Double?, written_mb: Double?
-    public var memory_mb: Double?, up_s: Double?, front: Bool?, low_power: Bool?, thermal: Int?
+    /// `next_s`: from an ended run's last step to the launch that reports it. Under a few seconds, the two may have overlapped.
+    public var memory_mb: Double?, up_s: Double?, next_s: Double?, front: Bool?, low_power: Bool?, thermal: Int?
     public var at: String?, errors: [Cause]?, decode: Decode?, trace: [[Int]]?, steps: [Step]?
     public var images: [Image]?, threads: [Stack]?, syms: [String: String]?
 
@@ -139,9 +140,10 @@ public struct CrashReport: Codable, Equatable, Sendable {
     }
 
     /// When an earlier run died while starting, this one may be about to as well, so its report gets a few seconds to
-    /// leave first. Then the crash handlers, and the mark that this run got as far as its first turn of the main loop.
+    /// leave first. Not an extension: the system is waiting on its process and starts another when it does not answer, which
+    /// would find this one unstarted and report it dead too. Its report waits in the app's outbox. Then the crash handlers, and the mark that this run got as far as its first turn of the main loop.
     public static func ready() {
-        if Trail.shared.toldOfStart, Thread.isMainThread {
+        if Trail.shared.toldOfStart, !isExtension, Thread.isMainThread {
             let until = Date().addingTimeInterval(4)
             let timer = Timer(fire: until, interval: 0, repeats: false) { _ in }   // a run loop with nothing in it returns at once
             RunLoop.main.add(timer, forMode: .default)
@@ -324,7 +326,7 @@ final class Trail: @unchecked Sendable {
                     var r = CrashReport("ended")
                     let end = run.steps.last?.0 ?? run.started
                     r.version = run.version; r.build = run.build; r.os = run.system; r.device = CrashReport.model
-                    r.front = !starting; r.up_s = Self.tenth(end.timeIntervalSince(run.started)); r.steps = run.before(end)
+                    r.front = !starting; r.up_s = Self.tenth(end.timeIntervalSince(run.started)); r.next_s = Self.tenth(CrashReport.launched.timeIntervalSince(end)); r.steps = run.before(end)
                     send(r)
                 }
                 settled(run.stem)
